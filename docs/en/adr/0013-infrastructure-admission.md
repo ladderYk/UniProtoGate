@@ -36,6 +36,8 @@ The common nature of these deviations is not "missing features" but **weakened v
 
 ### 2.1 Single build system: repo-root `MyProt.sln`
 
+> **2026-11-25 update**: this section ("single build system / CMake must be reintroduced by a new ADR") is superseded by [ADR-0025](./0025-dual-build-systems.md) — Windows delivery remains `MyProt.sln` (v140) while Linux delivery/CI uses top-level CMake, one build per platform. §2.2–§2.4 remain in force.
+
 - The **only** build system is `MyProt.sln` (MSBuild / VS2015 v140, Win32 + x64). Source delivery compiles out of the box with zero network dependency.
 - **Remove** the 9 invalid CMakeLists **and the 1 rename leftover project file** (`src/Transport/Transport.vcxproj`); no more "optional aid" commitment. ADR-0010 §5's sentence "CMake is demoted to an optional aid" is **superseded by this ADR**.
 - **Restoration conditions** (if detaching from VS2015 in future): first add a top-level `CMakeLists.txt`, fix the relative paths at every level, clarify how asio is obtained, and complete one build verification **in an environment that can actually run cmake**, then reintroduce it via a new ADR.

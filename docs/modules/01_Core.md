@@ -54,7 +54,7 @@ struct Error {
 
         // ──── 内部错误 ────
         InternalError,        // 不应发生的内部错误
-        NotImplemented        // 未实现的功能 (现仅 TlsChannel stub 使用; 写路径已实现, 见 ADR-0007 实现销账)
+        NotImplemented        // 未实现的功能 (如无 OpenSSL 构建中的 TlsChannel; 写路径已实现, 见 ADR-0007 实现销账)
     };
 
     Code code;
@@ -133,7 +133,7 @@ inline const char* ErrorCategoryName(Error::Code c) {
 /// | `WriteFailed`                | 502  | echo 校验不通过                          |
 /// | `ReadBackMismatch`           | 503  | P1 B 回读不一致（不可重试, 503 触发告警）  |
 /// | `InternalError`              | 500  | 不应发生, 触发 PagerDuty                |
-/// | `NotImplemented`             | 501  | v1 未实现 (TlsChannel stub)            |
+/// | `NotImplemented`             | 501  | 功能未构建 (如无 OpenSSL 的 TlsChannel)  |
 
 /// Unexpected 标记 — 与 Error 隐式构造任何 Expected<T>
 struct UnexpectedType { Error error; };
@@ -493,17 +493,16 @@ struct TlsTransportConfig {
     bool verifyServer = true;
 };
 
-/// TlsTransportConfig 字段边界（v1 stub 状态）
+/// TlsTransportConfig 字段边界 (ADR-0024)
 ///
-/// - `defaultPort`：`Tls` 未实装 → 缺省 0；运行时 TlsChannel 收到非 0 值仍会回 `NotImplemented`（见 [ROADMAP.md](../ROADMAP.md)）。
+/// - `defaultPort`：设备 `connection.port=0` 时的回退值；0 = 必须由设备显式指定（不隐式假设 443）。
 /// - `certFile` / `keyFile`：PEM 格式证书 + 私钥路径。**成对校验**：必须同时非空或同时为空。
 ///   仅一者设置 → **ConfigError**。
 /// - `caFile`：CA 证书链（可选）。`verifyServer=true` 但 `caFile=""` → 退到系统 trust store。
-/// - `verifyServer`：**当前 Tls 为 stub，不生效**（实装后走 OpenSSL 验证）；该字段为配置期契约，
-///   见 [ROADMAP.md](../ROADMAP.md)。
+/// - `verifyServer`：默认 true，校验证书链与主机名；false 仅用于隔离网段调试，加载期告警。
 ///
-/// **为什么 Tls 字段保留**：协议作者可预先写"将来切换 TLS"的协议包；字段保留使切换只需把
-/// `transport.type` 从 `"Tcp"` 改为 `"Tls"`。
+/// **实装状态**：`TlsChannel` 已按 ADR-0024 实装；构建时未找到 OpenSSL 则降级为 stub，
+/// `Connect` 返回 `NotImplemented`。
 
 struct SerialTransportConfig {
     std::string portName;    // COM1, /dev/ttyUSB0
@@ -547,13 +546,13 @@ struct TransportConfig {
 /// | TransportType | Channel 实现                | v1 状态 | 失败行为                          |
 /// |---------------|-----------------------------|---------|-----------------------------------|
 /// | `Tcp`         | `TcpChannel`（asio 1.20.0） | **实装** | 连接失败 → `ConnectionRefused`；读取超时 → `Timeout` |
-/// | `Tls`         | `TlsChannel`（OpenSSL 1.1.1） | **v1 stub**（编译期占位，连接时回 `NotImplemented`）| 启动期可达，运行期连接报 `NotImplemented` → HTTP 501 |
+/// | `Tls`         | `TlsChannel`（asio::ssl，OpenSSL） | **实装**（TLS 1.2+，ADR-0024）| 无 OpenSSL 构建降级为 stub → `NotImplemented`；握手/证书失败 → `ConnectionRefused`；超时 → `Timeout` |
 /// | `Serial`      | `SerialChannel`（asio serial_port） | **实装** | 串口打开失败 → `ConnectionRefused`；读超时 → `Timeout` |
 ///
-/// **Tls 为何留 stub**：VS2015 + OpenSSL 1.1.1 集成测试覆盖度不足，优先保证 TCP/Serial
-/// 双通道稳定；Tls 派发路径已编译（不强删枚举），运行期由 `IChannel::Connect` 显式
+/// **Tls 构建降级**：OpenSSL 为可选依赖（MSBuild 由 MyProt.OpenSSL.props 探测，CMake 由
+/// `MYPROT_WITH_TLS` + find_package 控制）；缺失时枚举与工厂路径仍编译，但 `Connect` 显式
 /// 返回 `Unexpected(NotImplemented)`，避免静默"使用 TLS 字段但实际走 TCP"的语义错乱。
-/// TLS 实装待定（[ADR-0002](../adr/0002-transport-abstraction.md) §6 备选方案延后），见 [ROADMAP.md](../ROADMAP.md)。
+/// 配置与校验契约见 [ADR-0024](../adr/0024-southbound-tls.md)。
 
 // ────────── 响应解析器配置 ──────────
 

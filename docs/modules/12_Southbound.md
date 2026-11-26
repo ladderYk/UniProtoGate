@@ -127,10 +127,11 @@ HTTP 响应     ──┘   └─ HttpPuller: 工作线程 ─► asio::post �
 **HttpPuller**（[ADR-0023](../adr/0023-southbound-http-pull.md)）
 
 - 专属工作线程按 `intervalMs` 串行发起请求（`condition_variable::wait_for` 节拍）；帧经 `asio::post` 回投 `SouthboundManager` 的 IO 线程，看门狗 / 绑定状态仍单线程无锁
-- 自实现最小 HTTP/1.1 客户端（cpp-httplib 0.14 需 C++14，与 v140/C++11 不兼容）：仅 `http://`、GET/POST、`Content-Length` / `Transfer-Encoding: chunked` / 读到 EOF 定界；解码后单响应上限 1MB
+- 自实现最小 HTTP/1.1 客户端（cpp-httplib 0.14 需 C++14，与 v140/C++11 不兼容）：`http://` / `https://`（TLS 1.2+，ADR-0024）、GET/POST、`Content-Length` / `Transfer-Encoding: chunked` / 读到 EOF 定界；解码后单响应上限 1MB
+- **HTTPS**：同一个 `HttpExchange` 在 TCP 连接上叠加 `asio::ssl::stream<socket&>`，请求构造 / 响应状态机 / keep-alive 判定完全复用；`pull.http.tls` 提供 `caFile` / `certFile` / `keyFile` / `verifyServer`（仅 `https://` 生效），无 OpenSSL 的构建在运行期明确报错而非降级为明文
 - **chunked 解码**：`ChunkSize → ChunkData → ChunkDataCrLf → ChunkTrailer` 四阶段状态机随 `read_some` 增量消费，支持 chunk extension（`;` 后忽略）与 trailer（`0\r\n` 后读到空行）；长度行非法 / 块尾缺 CRLF / 提前 EOF → 明确失败（`chunk` 进日志）；原始缓冲区放宽到 2MB+64KB，容纳分块元数据开销
 - 请求头固定 `Accept-Encoding: identity`，`Connection` 由 `keepAlive` 决定（默认 keep-alive）；配置的 framing 类头被忽略；名称/值含 CR/LF 在加载期报错
-- **连接复用**：一个 `HttpExchange` 跨轮持有 `io_context` / socket / resolver；仅当 2xx +（`Content-Length` 或 chunked）+ 服务端未要求关闭 + 无串包字节时保留连接；陈旧连接（未收到任何响应字节）自动换新连接重试一次
+- **连接复用**：一个 `HttpExchange` 跨轮持有 `io_context` / socket / resolver /（HTTPS 时）TLS 层；仅当 2xx +（`Content-Length` 或 chunked）+ 服务端未要求关闭 + 无串包字节 + 传输层标志（`tls`）未变时保留连接；陈旧连接（未收到任何响应字节）自动换新连接重试一次
 - **失败退避**：连续失败按 `min(backoffMaxMs, backoffBaseMs × 2^(n-1))` 退避且不低于 `intervalMs`，成功一轮立即复位；退避只影响探测节奏，不影响质量语义
 - `Stop()` 先 `post` 关闭打断在途请求（`join` 后再兜底关闭），停机打断的一轮不上报 `Bad`
 - 非 2xx / DNS / 超时 / chunk 解码失败 / 解析失败 → 该设备全部 pull 标签 `Bad`（非 2xx 片段最多留 256 字节），同一故障段不再叠加 `Uncertain`；HTTP 成功但无命中标签的静默 → `Uncertain`

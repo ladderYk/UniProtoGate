@@ -120,9 +120,9 @@ GET /metrics → 200 (Prometheus text v0.0.4)
 
 ## 十三、构建与运行
 
-### 13.1 构建产物（v1 实态：VS2015 解决方案）
+### 13.1 构建产物（Windows 解决方案 + Linux CMake）
 
-主产物为仓库根目录的 **`MyProt.sln`**（PlatformToolset **v140**，Win32 + x64 双配置），源码交付即开即编译，零网络依赖。vcpkg 清单模式与 CMake 均已废止（ADR-0010 §5）；仓库内残留的 9 个失效 `CMakeLists.txt` 已按 [ADR-0013](../adr/0013-infrastructure-admission.md) 移除，构建系统唯一。
+Windows 主产物为仓库根目录的 **`MyProt.sln`**（PlatformToolset **v140**，Win32 + x64 双配置），源码交付即开即编译，零网络依赖。Linux 交付/CI 由顶层 **`CMakeLists.txt`**（CMake ≥ 3.13，GCC/Clang，C++11）产出，并承担 ARM64 / ARMv7 交叉编译；两套构建共享同一源码树，目标集合与文件清单必须一致（[ADR-0025](../adr/0025-dual-build-systems.md)，其取代 ADR-0013 §2.1 的“唯一构建系统”表述）。
 
 | 工程 | 类型 | 依赖 |
 |------|------|------|
@@ -134,10 +134,14 @@ GET /metrics → 200 (Prometheus text v0.0.4)
 | `MyProt.Polling` | 静态库 | Core, Engine, Gateway, Transport |
 | `MyProt.WebApi` | 静态库 | Core, Service |
 | `MyProt.Simulation` | 静态库 | Core, Engine, Transport, asio |
+| `MyProt.Northbound` | 静态库 | Core, Polling |
+| `MyProt.Southbound` | 静态库 | Core, Transport, Northbound, Polling |
 | `MyProt.App` | 应用程序（生产入口 exe） | 全部模块 |
 | `MyProt.E2E` | 应用程序（E2E 测试进程，与生产共用 RuntimeGlue 装配） | 全部模块 |
 
-关键编译设置：`ASIO_STANDALONE`、`_WIN32_WINNT=0x0601`；链接 `ws2_32.lib` 等系统库。
+测试工程：`MyProt.{Core,Engine,Service,Transport,Northbound,Southbound}.Tests` + `MyProt.E2E`；Linux 侧由 CTest 同名注册。
+
+关键编译设置：`ASIO_STANDALONE`、`_WIN32_WINNT=0x0601`；链接 `ws2_32.lib` 等系统库。南向 TLS 为可选依赖：找到 OpenSSL 时定义 `MYPROT_HAS_OPENSSL`（MSBuild 经 `MyProt.OpenSSL.props`，CMake 经 `MYPROT_WITH_TLS` / `find_package(OpenSSL QUIET)`），否则 `TlsChannel` 编译为 `NotImplemented` 桩（ADR-0024）。
 
 ### 13.2 依赖 vendoring（vcpkg 已废止）
 
@@ -147,7 +151,7 @@ GET /metrics → 200 (Prometheus text v0.0.4)
 |------|------|------|
 | standalone asio | 已验证 | 唯一运行时第三方依赖（仅回调 API，不启用协程） |
 | nlohmann/json | 3.7.3 | 配置解析（启动路径，热路径不涉及 JSON） |
-| OpenSSL | 1.1.1 系列 | 预留（TlsChannel / 管理面 TLS 启用时再接入 include/lib） |
+| OpenSSL | 1.1.1+ / 3.x | 已实装南向 TLS（`TlsChannel` / HTTPS 拉取共用 `TlsContext`，ADR-0024）；系统安装或 OpenSSL-Win64，未找到时降级为 `NotImplemented` 桩 |
 | cpp-httplib / spdlog / GoogleTest / efsw / tl-expected | — | 未引入（自研替代：HTTP / 日志 / MiniTest） |
 
 ---

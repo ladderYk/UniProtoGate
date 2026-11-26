@@ -141,9 +141,13 @@ HTTP response -- HttpPuller worker -- asio::post --> InboundFrame
   cadence); each decoded frame is posted back to the `SouthboundManager` IO thread with `asio::post`,
   so the watchdog and binding state remain single-threaded and lock-free
 - Minimal hand-written HTTP/1.1 client (cpp-httplib 0.14 requires C++14 and is therefore not usable on
-  the v140/C++11 toolchain, [ADR-0010](../../adr/0010-vs2015-cpp11-toolchain.md) *zh*): `http://` only,
-  GET/POST, framing by `Content-Length`, `Transfer-Encoding: chunked` or read-to-EOF; a decoded
-  response is capped at 1 MB
+  the v140/C++11 toolchain, [ADR-0010](../../adr/0010-vs2015-cpp11-toolchain.md) *zh*): `http://` and
+  `https://` (TLS 1.2+, ADR-0024), GET/POST, framing by `Content-Length`, `Transfer-Encoding: chunked`
+  or read-to-EOF; a decoded response is capped at 1 MB
+- **HTTPS**: the same `HttpExchange` layers `asio::ssl::stream<socket&>` over the TCP socket; request
+  construction, the response state machine and the keep-alive decision are fully reused; `pull.http.tls`
+  supplies `caFile` / `certFile` / `keyFile` / `verifyServer` (honoured only for `https://`), and a build
+  without OpenSSL fails explicitly instead of downgrading to plaintext
 - **chunked decoding**: a four-state machine `ChunkSize -> ChunkData -> ChunkDataCrLf -> ChunkTrailer`
   consumes incrementally across `read_some` calls, supports chunk extensions (ignored after `;`) and
   trailers (read up to the blank line after `0\r\n`); an illegal size line, a missing CRLF after a
@@ -152,10 +156,10 @@ HTTP response -- HttpPuller worker -- asio::post --> InboundFrame
 - Request headers always carry `Accept-Encoding: identity`; `Connection` follows `keepAlive` (default
   keep-alive); framing-class headers from the config are ignored; a CR/LF in a name or value fails at
   load time
-- **Connection reuse**: one `HttpExchange` keeps the `io_context` / socket / resolver across rounds. The
-  connection is kept only on 2xx + (`Content-Length` or chunked) + the server did not ask to close +
-  no extra bytes were buffered; a stale connection (zero response bytes received) is retried once on a
-  fresh connection
+- **Connection reuse**: one `HttpExchange` keeps the `io_context` / socket / resolver (plus the TLS
+  layer for HTTPS) across rounds. The connection is kept only on 2xx + (`Content-Length` or chunked) +
+  the server did not ask to close + no extra bytes were buffered + the transport flag (`tls`) is unchanged;
+  a stale connection (zero response bytes received) is retried once on a fresh connection
 - **Failure backoff**: consecutive failures wait `min(backoffMaxMs, backoffBaseMs × 2^(n-1))`, never
   below `intervalMs`; one successful round resets it immediately. Backoff changes probing cadence only,
   never quality semantics
@@ -221,10 +225,10 @@ ctest -R Southbound.Tests --output-on-failure
 - No inbound rate limiting/backpressure: high-frequency pushes write straight into `LatestValueStore` (1 MB per frame cap)
 - MQTT subscriptions keep no local retransmission/de-duplication (QoS1 PUBACK is sent by `MqttClient`; duplicates overwrite with the latest value)
 - `Apply` rebuilds everything: every southbound connection reconnects once on hot reload
-- HTTP pull supports `http://` only (no TLS), no gzip/deflate and no redirects; a REST endpoint requiring any of those must be fronted by a local reverse proxy
+- HTTP pull supports `http://` and `https://` (TLS 1.2+, optional mTLS, [ADR-0024](../../adr/0024-southbound-tls.md)), but no gzip/deflate and no redirects; a REST endpoint requiring those must be fronted by a local reverse proxy
 - Pull rounds are serial per device: a slow endpoint delays only the next round of that device, never other devices, but there is no per-round cancellation other than shutdown
 
 ---
 
 > **Previous**: [Northbound module](./11_Northbound.md)
-> **Related docs**: [Module index](../README.md) · [Config_Schema §4.1](../Config_Schema.md#41-ingest-southbound-push-ingest-device-level) · [Config_Schema §4.2](../Config_Schema.md#42-pull-southbound-http-pull-device-level) · [ADR-0019](../../adr/0019-southbound-push-ingest.md) *zh* · [ADR-0023](../../adr/0023-southbound-http-pull.md) *zh* · [Polling module](./06_Polling.md) · [App module](./08_App.md)
+> **Related docs**: [Module index](../README.md) · [Config_Schema §4.1](../Config_Schema.md#41-ingest-southbound-push-ingest-device-level) · [Config_Schema §4.2](../Config_Schema.md#42-pull-southbound-http-pull-device-level) · [ADR-0019](../../adr/0019-southbound-push-ingest.md) *zh* · [ADR-0023](../../adr/0023-southbound-http-pull.md) *zh* · [ADR-0024](../../adr/0024-southbound-tls.md) · [Polling module](./06_Polling.md) · [App module](./08_App.md)

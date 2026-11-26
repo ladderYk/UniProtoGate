@@ -330,14 +330,19 @@ private:
 
 ## 3.6 TlsChannel
 
-v1 **占位（stub），签名已冻结但未实装**：`Connect` / `SendReceive` 直接以 `NotImplemented` 失败，`IsConnected()` 返回 false。校验器对 `transport.type="Tls"` 给 Warning（运行期通道尚未实现）。
+`TlsChannel` 实现 `IChannel`（ADR-0024）：基于 `asio::ssl::stream<asio::ip::tcp::socket>` 的 TLS 1.2+ 客户端，与 `TcpChannel` 对上层同构。
+
+- **连接**：`Connect` 覆盖「DNS 解析 + TCP 连接 + TLS 握手」一个总期限；超时 → `Timeout`，握手/证书失败 → `ConnectionRefused`，TLS 上下文配置失败（CA/证书文件读不了）→ `ConfigError`。
+- **校验**：`verifyServer=true`（默认）时校验证书链并用 `host_name_verification` 校验对端身份；主机名为 DNS 名称时按主机名校验并发送 SNI（与 `verifyServer` 无关），IP 字面量按 `X509_check_ip_asc` 校验证书 SAN 中的 IP。`caFile` 为空则用平台默认信任库；`certFile`+`keyFile` 同时提供时启用 mTLS。
+- **收发与成帧**：握手后与 `TcpChannel` 共用 `StreamFrameComplete` / `StreamMaxFrameSize`，支持 `Fixed` / `LengthField` / `Silence`（TCP 语义）三分支；单通道单在途、watchdog 到期关 socket、重连归 `ChannelManager`。
+- **构建降级**：无 OpenSSL 时编译为 stub，`Connect` 返回 `NotImplemented`，不影响其他传输。
 
 ```cpp
 // src/Transport/include/MyProt/Transport/TlsChannel.hpp
 
 namespace MyProt { namespace Transport {
 
-/// TLS 通道 — 基于 asio::ssl::stream<asio::ip::tcp::socket> (待实现)
+/// TLS 1.2+ 客户端通道 — asio::ssl::stream<asio::ip::tcp::socket> (ADR-0024)
 class TlsChannel : public IChannel,
                    public std::enable_shared_from_this<TlsChannel> {
 public:
@@ -367,6 +372,8 @@ private:
 
 }} // namespace MyProt::Transport
 ```
+
+> 上下文必须在构造 `ssl::stream` 之前配置：`SSL_new` 会复制当时的 `verify_mode`，事后 `set_verify_callback` 只替换回调、不恢复 `verify_peer`（ADR-0024 §2.2）。
 
 ## 3.7 SerialChannel
 

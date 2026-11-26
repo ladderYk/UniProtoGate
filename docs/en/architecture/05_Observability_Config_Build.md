@@ -124,9 +124,9 @@ Startup (RunProduction)
 
 ## 13. Build & run
 
-### 13.1 Build artifacts (v1 actual: VS2015 solution)
+### 13.1 Build artifacts (Windows solution + Linux CMake)
 
-The main artifact is **`MyProt.sln`** at the repo root (PlatformToolset **v140**, Win32 + x64 dual config); source delivery opens and compiles out of the box, with zero network dependency. vcpkg manifest mode and CMake are both retired (ADR-0010 §5); the 9 stale `CMakeLists.txt` files left in-repo were removed per [ADR-0013](../../adr/0013-infrastructure-admission.md) *zh*, leaving a single build system.
+The Windows main artifact is **`MyProt.sln`** at the repo root (PlatformToolset **v140**, Win32 + x64 dual config); source delivery opens and compiles out of the box, with zero network dependency. Linux delivery/CI is produced by the top-level **`CMakeLists.txt`** (CMake ≥ 3.13, GCC/Clang, C++11) and also drives ARM64 / ARMv7 cross-compilation. Both builds share one source tree and must keep identical target sets and file lists ([ADR-0025](../../adr/0025-dual-build-systems.md), which supersedes the "single build system" clause of ADR-0013 §2.1).
 
 | Project | Type | Depends on |
 |------|------|------|
@@ -138,10 +138,14 @@ The main artifact is **`MyProt.sln`** at the repo root (PlatformToolset **v140**
 | `MyProt.Polling` | static lib | Core, Engine, Gateway, Transport |
 | `MyProt.WebApi` | static lib | Core, Service |
 | `MyProt.Simulation` | static lib | Core, Engine, Transport, asio |
+| `MyProt.Northbound` | static lib | Core, Polling |
+| `MyProt.Southbound` | static lib | Core, Transport, Northbound, Polling |
 | `MyProt.App` | application (production entry exe) | all modules |
 | `MyProt.E2E` | application (E2E test process, shares the RuntimeGlue assembly with production) | all modules |
 
-Key compile settings: `ASIO_STANDALONE`, `_WIN32_WINNT=0x0601`; links system libs such as `ws2_32.lib`.
+Test projects: `MyProt.{Core,Engine,Service,Transport,Northbound,Southbound}.Tests` + `MyProt.E2E`; on Linux they are registered under the same names with CTest.
+
+Key compile settings: `ASIO_STANDALONE`, `_WIN32_WINNT=0x0601`; links system libs such as `ws2_32.lib`. Southbound TLS is optional: when OpenSSL is found, `MYPROT_HAS_OPENSSL` is defined (via `MyProt.OpenSSL.props` on MSBuild, `MYPROT_WITH_TLS` / `find_package(OpenSSL QUIET)` on CMake); otherwise `TlsChannel` compiles to a `NotImplemented` stub (ADR-0024).
 
 ### 13.2 Dependency vendoring (vcpkg retired)
 
@@ -151,7 +155,7 @@ All dependencies are collected under `third_party/` as source/prebuilt (versions
 |------|------|------|
 | standalone asio | verified | the sole runtime third-party dependency (callback API only, coroutines not enabled) |
 | nlohmann/json | 3.7.3 | config parsing (startup path; the hot path does not touch JSON) |
-| OpenSSL | 1.1.1 line | reserved (re-add include/lib when TlsChannel / management-plane TLS is enabled) |
+| OpenSSL | 1.1.1+ / 3.x | southbound TLS implemented (`TlsChannel` / HTTPS pull share `TlsContext`, ADR-0024); system install or OpenSSL-Win64; degrades to a `NotImplemented` stub when absent |
 | cpp-httplib / spdlog / GoogleTest / efsw / tl-expected | — | not introduced (in-house replacements: HTTP / logging / MiniTest) |
 
 ---

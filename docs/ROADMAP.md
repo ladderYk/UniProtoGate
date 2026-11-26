@@ -11,12 +11,12 @@
 
 | # | 名称 | 优先级 | 状态 | 位置 / 依赖 | 备注 |
 |:-:|------|:--:|:--:|------|------|
-| 1 | TLS 实装（`TlsChannel`） | P0 | 📋 | `transport/TlsChannel.{h,cpp}` | 需 OpenSSL；当前 stub 返 `NotImplemented`；启用后 OpenSSL 依赖从「可选」转「必需」 |
+| 1 | TLS 实装（`TlsChannel`） | P0 | ✅ 2026-11-10 已销账 | `transport/TlsChannel.{h,cpp}` · [ADR-0024](./adr/0024-southbound-tls.md) | TLS 1.2+ 客户端（CA/主机名/SNI/mTLS）已实装；同一 `TlsTransportConfig` 驱动 `transport.tls` 与 `pull.http.tls`；OpenSSL 为可选依赖，缺失时编译为 `NotImplemented` 桩 |
 | 2 | CAN 总线实装 | P1 | 📋 | `transport/CanChannel.{h,cpp}` | 需 socketcan (linux) / PcanBasic (win)；ISO-TP 分段 |
 | 3 | 无响应写（单向 RTU） | P1 | ✅ 2026-10-24 已销账 | 写事务分支 | 已由操作级 `expectResponse=false` 交付：发完即成功、不读应答；读标签引用与 `readBack=true` 在校验期/运行时拒绝。见 [ADR-0018](./adr/0018-one-way-send-operation.md) |
 | 4 | W3C Trace 接入 | P1 | 🔧 | `TagValue.traceId` / `parentSpanId` | 当前以 `requestId` 复用做端到端关联 |
 | 5 | 端点细分限流（按 path 区分令牌桶） | P2 | 🔧 | `webApi.rateLimitRps` | 当前为全局令牌桶 |
-| 6 | `Tls` 字段补 `defaultPort` | P3 | 📋 | `transport.Tls` | Tls 未实装 → 缺省 0 |
+| 6 | `Tls` 字段补 `defaultPort` | P3 | ✅ 2026-11-10 随 ADR-0024 交付 | `transport.Tls` | `defaultPort` 已生效：设备 `port=0` 时按协议级回退，两者为 0 则连接失败 |
 | 7 | alertSink / webhook 端点 | P3 | 🔧 | `ServerConfig` 新字段 | `server.json` 已留位 |
 | 8 | `operations[].converters` 后处理链 | P1 | ✅ 2026-09-17 部分销账 | `ResponseParser` | 标签级 `converters` 读后换算链已实装（v1 仅 scale：`value'=value*k+b`，按序应用，结果 Double；仅数值型读标签，规则13 守门；写路径逆向换算未做，位提取仍走 bitOffset 一等字段）。单测 ResponseParserTest.Converters* ×3 |
 | 9 | `{Crc:*}` 子范围校验 | P3 | 📋 | `Engine` | 当前为全字段校验 |
@@ -31,7 +31,7 @@
 | 18 | 南向 MQTT 请求-应答（`MqttChannel`） | P2 | 📋 | `Transport` 新通道 | 把 MQTT 作为设备侧协议：需多路复用 + `requestId` correlation + 超时映射；与 `IChannel` 单在途语义冲突，需先定通道契约（见 [modules/11 §11.1](./modules/11_Northbound.md)） |
 | 19 | 南向 MQTT 订阅上报（设备主动推送） | P2 | ✅ 2026-10-25 已销账 | `src/Southbound` | 新增 `IInboundTransport`（MQTT 订阅 / TCP 监听）+ `device.ingest` + 标签 `source=push`；事件流入站经 `TagValueSink` 写入 `LatestValueStore`，不经轮询引擎。见 [modules/12](./modules/12_Southbound.md) / [ADR-0019](./adr/0019-southbound-push-ingest.md)。TCP 入站与 MQTT 订阅同一入口；二进制载荷/入站鉴权仍待扩展 |
 | 20 | UDP 数据报传输（`UdpChannel`） | P1 | ✅ 2026-10-27 已交付 | `transport/UdpChannel.{hpp,cpp}` | 无连接、**一个数据报=一帧**（framing 退化为接收上限保护），复用整条字节管线；`TransportType::Udp` + 端点缓存 `udp:host:port`。见 [ADR-0002 §7](./adr/0002-transport-abstraction.md)。单播请求-应答已覆盖；组播 / UDP 入站监听未做 |
-| 21 | 南向 HTTP 轮询设备 REST API | P1 | ✅ 2026-11-03 已销账 | `src/Southbound` | 网关作 HTTP 客户端定时 GET/POST 设备取数；新增 `device.pull` + 标签 `source=pull`，响应 `[{tag,value,ts}]` 数组经 `PayloadMapper::MapJson(arrayAsItems)` 逐元素映射后写 `LatestValueStore`。见 [ADR-0023](./adr/0023-southbound-http-pull.md) / [Config_Schema §4.2](./Config_Schema.md#42-pull南向-http-拉取接入设备级)。v1 仅 `http://`（无 TLS/gzip/重定向；chunked 已支持）；拉取失败→`Bad`（同一故障段不叠加 `Uncertain`），HTTP 成功但无命中标签的静默→`Uncertain`；连续失败按 `backoffBaseMs/backoffMaxMs` 指数退避，`keepAlive` 默认复用 TCP 连接（陈旧连接自动重试一次）；6 条 `myprot_pull_*` 指标 + 纯 pull 设备失败→`Degraded`、恢复→`Connected` |
+| 21 | 南向 HTTP 轮询设备 REST API | P1 | ✅ 2026-11-03 已销账（HTTPS 于 2026-11-10 随 ADR-0024 补齐） | `src/Southbound` | 网关作 HTTP 客户端定时 GET/POST 设备取数；新增 `device.pull` + 标签 `source=pull`，响应 `[{tag,value,ts}]` 数组经 `PayloadMapper::MapJson(arrayAsItems)` 逐元素映射后写 `LatestValueStore`。见 [ADR-0023](./adr/0023-southbound-http-pull.md) / [ADR-0024](./adr/0024-southbound-tls.md) / [Config_Schema §4.2](./Config_Schema.md#42-pull南向-http-拉取接入设备级)。`http://` 与 `https://`（TLS 1.2+、可选 mTLS）均已支持，gzip / 重定向仍不做（chunked 已支持）；拉取失败→`Bad`（同一故障段不叠加 `Uncertain`），HTTP 成功但无命中标签的静默→`Uncertain`；连续失败按 `backoffBaseMs/backoffMaxMs` 指数退避，`keepAlive` 默认复用连接（陈旧连接自动重试一次）；6 条 `myprot_pull_*` 指标 + 纯 pull 设备失败→`Degraded`、恢复→`Connected` |
 | 22 | CI 流水线（GitHub Actions） | P1 | ✅ 2026-11-05 已交付 | `.github/workflows/ci.yml` | 三通道：Linux（CMake + GCC 跑 6 套单测 + E2E）、Windows（MSBuild `/p:PlatformToolset=v143` + `scripts/ci.ps1`）、WebUI（Vitest + Vite 构建）；顺带修正 CMake 源文件清单漏项（`HttpPuller.cpp` / `HttpPullTests.cpp` / `OperationProfileTests.cpp`）。本地门禁仍为 `scripts\ci.ps1`（含 WebUI smoke） |
 
 ---

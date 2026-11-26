@@ -368,7 +368,8 @@ interference with a running pull binding; `HttpPuller::Probe` always opens a fre
   "timeoutMs": 3000,                           // 100..60000
   "tagField": "tag", "valueField": "value", "tsField": "ts",
   "arrayOfItems": true,
-  "declaredTags": ["METER-01.Temp"]            // the device's source=pull tags, used for unmapped detection
+  "declaredTags": ["METER-01.Temp"],           // the device's source=pull tags, used for unmapped detection
+  "tls": { "caFile": "/etc/myprot/plant-ca.pem", "verifyServer": true }  // https:// only (ADR-0024)
 }
 // response (200 means the request was handled; read ok for the verdict)
 { "ok": true, "status": 200, "elapsedMs": 12, "bytes": 34, "error": "",
@@ -380,7 +381,8 @@ interference with a running pull binding; `HttpPuller::Probe` always opens a fre
 - `ok` = transport succeeded AND the status is 2xx; on non-2xx, `status` is still reported, `error` carries the status code plus up to 256 bytes of the response, and `body` stays empty
 - `mapped` / `unmapped` / `extra` are computed by `PayloadMapper::MapJson` against `declaredTags`; `bodyPreview` keeps at most the first 4096 bytes
 - `ok=true` with a non-empty `mappingError` = HTTP succeeded but the payload cannot be mapped by `tagField` / `valueField` (e.g. an array element missing `value`)
-- https is not supported (v1 has no TLS); a missing/illegal `url`, out-of-range `timeoutMs`, non-object `headers`, CR/LF in a header, or a non-string `declaredTags` array -> `400`; method other than POST -> `405`
+- supports `http://` and `https://` (TLS 1.2+, [ADR-0024](../../adr/0024-southbound-tls.md)); the `tls` sub-object mirrors `pull.http.tls` in `tags.json` (`caFile` / `certFile` / `keyFile` / `verifyServer`) and only applies to `https://`; a build without OpenSSL returns `ok=false` with an explicit error
+- a missing/illegal `url`, out-of-range `timeoutMs`, non-object `headers`, CR/LF in a header, a non-string `declaredTags` array, or a non-object `tls` with mistyped fields -> `400`; method other than POST -> `405`
 
 ## 7.4 Reload runtime coupling (simulators + live data)
 

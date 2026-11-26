@@ -152,15 +152,17 @@ file is not implemented — do not configure it.
 | `type` | string | — | Fixed `"Tcp"` |
 | `defaultPort` | uint16 | 502 | Fallback when a device specifies no port |
 
-**Tls** (adds to Tcp)
+**Tls** (adds to Tcp; TLS 1.2+, ADR-0024)
 
 | Field | Type | Default | Description |
 |------|------|------|------|
 | `type` | string | — | Fixed `"Tls"` |
-| `defaultPort` | uint16 | 0 | 0 means it must be explicitly set by the device |
-| `certFile` / `keyFile` | string | — | Client cert/private-key paths; empty = no mutual auth |
-| `caFile` | string | — | CA certificate path |
-| `verifyServer` | bool | true | Whether to verify the server certificate |
+| `defaultPort` | uint16 | 0 | 0 means it must be explicitly set by the device (no implicit 443) |
+| `certFile` / `keyFile` | string | — | Client cert/private-key paths (mTLS); both empty or both present, one alone = Error |
+| `caFile` | string | — | CA certificate path; empty = platform default trust store (a missing file is only a Warning) |
+| `verifyServer` | bool | true | Verify the certificate chain and host name; `false` is for isolated-network debugging only and warns at load time |
+
+> With `verifyServer=true` both the chain and the peer identity are verified: a DNS name is checked as a host name and enables SNI (independent of `verifyServer`), while an IP literal is checked against the IP in the certificate SAN. Handshake failures / untrusted certificates / identity mismatches count as one connection failure and go through the reconnect and retry budget.
 
 **Serial**
 
@@ -931,7 +933,7 @@ All `source=pull` tags of the device are produced by this adapter; `source=poll`
 
 | Field | Type | Req | Default | Description |
 |------|------|:--:|------|------|
-| `url` | string | ✓ | — | Must start with `http://` (v1 has no https); embedded credentials (`user:pw@host`) are rejected; authenticate through `headers` |
+| `url` | string | ✓ | — | Must start with `http://` or `https://`; `https://` uses TLS (ADR-0024). Embedded credentials (`user:pw@host`) are rejected; authenticate through `headers` |
 | `method` | string | ✗ | `GET` | `GET` / `POST` (case-insensitive, normalized to uppercase) |
 | `intervalMs` | int | ✗ | `1000` | Poll period, must be ≥ 100 |
 | `timeoutMs` | int | ✗ | `3000` | Total one-round-trip timeout (DNS + connect + request + response), must be ≥ 100; a warning when larger than `intervalMs` (one round may squeeze the next) |
@@ -944,7 +946,19 @@ All `source=pull` tags of the device are produced by this adapter; `source=poll`
 | `maxSilenceMs` | int | ✗ | `0` | Silence watchdog: when > 0 and no successful frame arrives for that long, all pull tags of the device become `Uncertain` (once); `0` = off |
 | `backoffBaseMs` | int | ✗ | `1000` | Exponential backoff base after consecutive failures (`base × 2^(n-1)`), must be ≥ 0; `0` = no backoff, retry at a fixed `intervalMs` |
 | `backoffMaxMs` | int | ✗ | `30000` | Backoff ceiling, must be ≥ `backoffBaseMs`; the actual wait is never shorter than `intervalMs`. During failures the device stays `Bad`; the worst recovery-probe delay is this value |
-| `keepAlive` | bool | ✗ | `true` | Reuse the TCP connection across rounds; reconnect automatically on `Connection: close`, HTTP/1.0 without keep-alive, or neither `Content-Length` nor chunked; a stale connection is retried once |
+| `keepAlive` | bool | ✗ | `true` | Reuse the connection across rounds (http reuses TCP, https reuses the TLS connection; plaintext and TLS connections are never cross-reused); reconnect automatically on `Connection: close`, HTTP/1.0 without keep-alive, or neither `Content-Length` nor chunked; a stale connection is retried once |
+| `tls` | object | ✗ | — | HTTPS client TLS settings; **only effective when `url` is `https://`**; fields mirror protocol-level `transport.tls`, see below |
+
+`tls` sub-object:
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `caFile` | string | — | CA certificate path; empty = platform default trust store |
+| `certFile` | string | — | Client certificate (mTLS, paired with `keyFile`) |
+| `keyFile` | string | — | Client private key PEM (mTLS, paired with `certFile`) |
+| `verifyServer` | bool | true | Verify the server certificate and host name; `false` is for isolated-network debugging only (load-time warning) |
+
+> Default ports: `http://` → 80, `https://` → 443; the `Host` header omits the port at the default port. When `tls` is configured for an `http://` URL it is ignored (not an error).
 
 **Response contract (v1)**
 
@@ -956,7 +970,7 @@ All `source=pull` tags of the device are produced by this adapter; `source=poll`
 
 - Every value must match a declared `source=pull` tag of that device; undeclared tag names are dropped with a rate-limited warning (one per 5 s).
 - **Quality semantics**: non-2xx / DNS failure / timeout / incomplete response head / chunk decode failure / JSON parse failure -> **all** pull tags of the device become `Bad` (the reason goes to the log; a non-2xx snippet keeps at most 256 bytes); within one fault segment `Bad` wins and `Uncertain` is **not stacked**. Only "HTTP succeeded but the response contains none of this device's tags" is silent enough to become `Uncertain` after `maxSilenceMs` (keeps the previous value, once per silent segment). Follows [ADR-0006](../adr/0006-quality-semantics.md) *zh*.
-- **Transport limits**: HTTP/1.1 with `Content-Length`, `Transfer-Encoding: chunked` (including chunk extensions and trailers) or read-to-EOF delimiting; a decoded response is capped at 1 MB; no gzip / redirect / TLS.
+- **Transport limits**: HTTP/1.1 with `Content-Length`, `Transfer-Encoding: chunked` (including chunk extensions and trailers) or read-to-EOF delimiting; a decoded response is capped at 1 MB; no gzip / redirect; `https://` configures TLS 1.2+ through the `tls` sub-object (mTLS optional, ADR-0024).
 - **Cadence**: the next round starts only after the current one finishes (success or failure); a successful round waits `intervalMs`, consecutive failures back off by `min(backoffMaxMs, backoffBaseMs × 2^(n-1))` (never below `intervalMs`), and one success resets it immediately.
 - **Observability and lifecycle**: `myprot_pull_rounds_total` / `_failures_total` / `_consecutive_failures` / `_backoff_ms` / `_last_success_timestamp_seconds` / `_connections_total` (all carry the `device` label); a pull-only device goes `Degraded` on failure and `Connected` on recovery (when the same device also has `source=poll` tags, the polling side owns the lifecycle). See [ADR-0023 §2.8](../adr/0023-southbound-http-pull.md) *zh*.
 

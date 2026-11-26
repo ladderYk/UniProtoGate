@@ -36,6 +36,8 @@
 
 ### 2.1 单一构建系统：仓库根 `MyProt.sln`
 
+> **2026-11-25 更新**：本节「唯一构建系统 / CMake 须以新 ADR 重新引入」已由 [ADR-0025](./0025-dual-build-systems.md) 取代 —— Windows 交付仍为 `MyProt.sln`（v140），Linux 交付/CI 为顶层 CMake，按平台分工、各自唯一。§2.2–§2.4 继续有效。
+
 - 构建系统**唯一**为 `MyProt.sln`（MSBuild / VS2015 v140，Win32 + x64）。源码交付即开即编译，零网络依赖。
 - **移除**上述 9 个失效 CMakeLists **与 1 个改名残留工程文件**（`src/Transport/Transport.vcxproj`），不再保留"可选辅助"承诺。ADR-0010 §5 中"CMake 降为可选辅助"一句，**由本 ADR 取代**。
 - **恢复条件**（若将来要脱离 VS2015）：先补齐顶层 `CMakeLists.txt`、修正各级相对路径、明确 asio 获取方式，并在**能真正执行 cmake 的环境**完成一次构建验证，再以新 ADR 重新引入。

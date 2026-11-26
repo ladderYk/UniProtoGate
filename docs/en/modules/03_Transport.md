@@ -60,7 +60,7 @@ public:
     /// no framing, no waiting for a reply. Only for scenarios where the device really does
     /// not answer (e.g. Modbus broadcast); if the device does reply, the unread bytes remain
     /// buffered and misalign subsequent responses on the same channel.
-    /// The default implementation returns NotImplemented; Tcp/Serial override it, the Tls stub does not.
+    /// The default implementation returns NotImplemented; Tcp/Serial override it, the Tls stub does not when OpenSSL is absent.
     virtual void Send(const Bytes& request,
                       std::chrono::milliseconds timeout,
                       SendHandler handler) {
@@ -358,16 +358,20 @@ private:
 
 ## 3.6 TlsChannel
 
-v1 is a **stub: the signature is frozen but it is not implemented** - `Connect` / `SendReceive` fail
-immediately with `NotImplemented` and `IsConnected()` returns false. The validator emits a Warning for
-`transport.type="Tls"` (the runtime channel does not exist yet).
+`TlsChannel` implements `IChannel` ([ADR-0024](../adr/0024-southbound-tls.md)): a TLS 1.2+ client
+over `asio::ssl::stream<asio::ip::tcp::socket>`, isomorphic to `TcpChannel` from the caller's view.
+
+- **Connect** covers DNS resolution + TCP connect + TLS handshake under one deadline; timeout -> `Timeout`, handshake/certificate failure -> `ConnectionRefused`, context setup failure (unreadable CA/cert) -> `ConfigError`.
+- **Verification**: `verifyServer=true` (default) verifies the chain and the peer identity via `host_name_verification`; a DNS host name is checked as a host name and enables SNI (independent of `verifyServer`), while an IP literal is checked against the certificate SAN via `X509_check_ip_asc`. An empty `caFile` uses the platform trust store; `certFile`+`keyFile` together enable mTLS.
+- **I/O and framing**: after the handshake, `Fixed` / `LengthField` / `Silence` share `StreamFrameComplete` / `StreamMaxFrameSize` with `TcpChannel`; one in-flight request per channel, watchdog expiry closes the socket, reconnect belongs to `ChannelManager`.
+- **Build degradation**: without OpenSSL it compiles to a stub whose `Connect` returns `NotImplemented`; other transports are unaffected.
 
 ```cpp
 // src/Transport/include/MyProt/Transport/TlsChannel.hpp
 
 namespace MyProt { namespace Transport {
 
-/// TLS channel - based on asio::ssl::stream<asio::ip::tcp::socket> (to be implemented)
+/// TLS 1.2+ client channel - asio::ssl::stream<asio::ip::tcp::socket> (ADR-0024)
 class TlsChannel : public IChannel,
                    public std::enable_shared_from_this<TlsChannel> {
 public:
@@ -397,6 +401,9 @@ private:
 
 }} // namespace MyProt::Transport
 ```
+
+> Configure the context before constructing `ssl::stream`: `SSL_new` copies the current `verify_mode`,
+> and a later `set_verify_callback` only replaces the callback without restoring `verify_peer` (ADR-0024 §2.2).
 
 ## 3.7 SerialChannel
 

@@ -43,7 +43,7 @@
 | 02 | [分层架构与目录结构](./architecture/02_Layered_Architecture.md)（[EN](./en/architecture/02_Layered_Architecture.md)） | 六层架构模型、依赖规则、工程目录 |
 | 03 | [线程模型与数据流](./architecture/03_Threading_and_DataFlow.md)（[EN](./en/architecture/03_Threading_and_DataFlow.md)） | 线程池划分、并发策略、数据流全景 |
 | 04 | [错误处理、优雅关闭与安全](./architecture/04_Error_Shutdown_Security.md)（[EN](./en/architecture/04_Error_Shutdown_Security.md)） | Expected<T,E> 体系、五阶段关闭、TLS/鉴权 |
-| 05 | [可观测性、配置与构建](./architecture/05_Observability_Config_Build.md)（[EN](./en/architecture/05_Observability_Config_Build.md)） | 日志/Metrics/健康检查、配置加载、构建产物（VS2015 解决方案）、测试策略 |
+| 05 | [可观测性、配置与构建](./architecture/05_Observability_Config_Build.md)（[EN](./en/architecture/05_Observability_Config_Build.md)） | 日志/Metrics/健康检查、配置加载、构建产物（Windows 解决方案 + Linux CMake）、测试策略 |
 | 06 | [扩展指南与模拟仿真](./architecture/06_Extension_and_Simulation.md)（[EN](./en/architecture/06_Extension_and_Simulation.md)） | 新增协议/函数/通道/仓库、模拟仿真层概述 |
 
 ### 模块详细设计（`modules/`）
@@ -52,7 +52,7 @@
 |:--:|------|------|
 | 01 | [Core 模块](./modules/01_Core.md) | Expected<T,E>、Core::Optional<T>、Config POCO（tagged struct）、值类型、ByteOrder 四序装配 |
 | 02 | [Engine 模块](./modules/02_Engine.md) | 表达式语法（EBNF）、递归下降求值器、RequestBuilder/ResponseParser 原语（含 FromBytes 内置类型转换）、AutoComputeProvider |
-| 03 | [Transport 模块](./modules/03_Transport.md) | IChannel（端点泛化）、IFrameParser、LengthField/Silence 成帧、TcpChannel、TlsChannel(stub)、SerialChannel |
+| 03 | [Transport 模块](./modules/03_Transport.md) | IChannel（端点泛化）、IFrameParser、LengthField/Silence 成帧、TcpChannel、TlsChannel（TLS 1.2+、CA/主机名/SNI/mTLS）、SerialChannel |
 | 04 | [Service 模块](./modules/04_Service.md) | ConfigValidator 十五项规则校验/解析一体入口、ConfigDirectoryLoader 单次解析加载、ConfigStore 原子写/备份/回滚/重载回调、SchemaRegistry、SessionContext 断路器 |
 | 05 | [Gateway 模块](./modules/05_Gateway.md) | ProtocolGateway 门面（ProtocolLookup/ChannelFactory 回调注入）、ChannelManager 端点共享总线、TagReader 管线唯一持有者（ResolveByteOrder 唯一裁决）、TagGrouper 地址合并 |
 | 06 | [Polling 模块](./modules/06_Polling.md) | PollingEngine 分组轮询（ResultDispatch 回调直送 LatestValueStore） |
@@ -80,7 +80,7 @@
 | [ADR-0010 VS2015/C++11 工具链降级](./adr/0010-vs2015-cpp11-toolchain.md) | 硬约束：VS2015(v140) 编译。协程→asio 回调、自研 Expected/ByteView、自研 `Core::Optional<T>`；依赖锁 VS2015 兼容版本（third_party 内置，仅 asio） |
 | [ADR-0011 显式写互斥](./adr/0011-p1cd-write-mutex-and-per-bus-strand.md) | 写互斥实装决策与并发语义 |
 | [ADR-0012 派生长度模板结构原语与保存期试算校验](./adr/0012-derivedlength-template-primitives-and-trial-render.md) | `{Frame:fixed}` / `{Name:offset}` 原语消除 outputs 手工魔数（如 S7 `+35`）；保存期真实渲染写帧并比对成帧长度槽位，封堵 expr 静默 0 值 |
-| [ADR-0013 构建与测试基础设施准入](./adr/0013-infrastructure-admission.md) | 单一构建系统（移除 9 个失效 CMakeLists）、空壳测试禁止、CI 门禁 `scripts/ci.ps1`（编译 + 全部可执行，退出码契约）、外部依赖须开箱可链接 |
+| [ADR-0013 构建与测试基础设施准入](./adr/0013-infrastructure-admission.md) | 单一构建系统（移除 9 个失效 CMakeLists；**§2.1 已由 ADR-0025 取代**）、空壳测试禁止、CI 门禁 `scripts/ci.ps1`（编译 + 全部可执行，退出码契约）、外部依赖须开箱可链接 |
 | [ADR-0014 运行时配置快照单一化](./adr/0014-runtime-snapshot-single-source.md) | 一次加载 → 一份不可变 `RuntimeSnapshot`；`RuntimeSnapshotHolder` 同步发布、读侧 shared_ptr 保活；消除 protos/protoStore/LoadedConfig 多副本与仿真器悬垂引用 |
 | [ADR-0015 Service 对 Engine 的依赖方向](./adr/0015-service-engine-dependency-direction.md) | 保留 `Service → Engine`（加载期校验复用 MiniExpression / RequestBuilder / AutoComputeProvider），约束为无状态校验原语并规定复审触发条件 |
 | [ADR-0016 P2 边界收敛](./adr/0016-p2-boundary-consolidation.md) | 校验拆分（Parser/Schema/Semantic/TrialRenderer）、写路径下沉 `Gateway::WriteService`、WebApi 统一 `RouteTable`（§2.4 单协议限制已被 ADR-0017 取代） |
@@ -91,8 +91,10 @@
 | [ADR-0021 配置驱动的帧规格原语](./adr/0021-config-driven-framing-primitives.md) | 补齐 varint 长度域、`headerFields` 位域、`dispatch` 分派、`repeat` 记录区四个原语；`LengthField` 的 payload 改为帧头之后；长度域语义只在 `LengthFieldFrameParser` 保留一份（轮询/仿真/入站共用） |
 | [ADR-0022 操作原型与解析期展开](./adr/0022-operation-profiles.md) | 新增协议级 `operationProfiles`：只承载可复用的 `outputs`（派生）/ `responseParser`，支持 `extends` 单继承；合并顺序「父原型 → 子原型 → 操作显式字段」，在 `ProtocolJsonParser` 解析期展开，POCO 与引擎零改动 |
 | [ADR-0023 南向 HTTP 拉取](./adr/0023-southbound-http-pull.md) | 网关作 HTTP 客户端定时拉取设备 REST API：`device.pull` + 标签 `source=pull` 三值来源；`HttpPuller` 复用 `IInboundTransport` 帧回调与 `TagValueSink` 唯一写入口；自实现最小 HTTP 客户端（仅 `http://`、Content-Length / chunked / EOF，无 TLS/gzip）；失败 → `Bad`（同一故障段不叠加）、HTTP 成功但无命中标签的静默 → `Uncertain`；提供 6 条 `myprot_pull_*` 指标，纯 pull 设备失败→`Degraded`、恢复→`Connected` |
+| [ADR-0024 南向 TLS 实装](./adr/0024-southbound-tls.md) | `TlsChannel` 从 stub 落为实装（TLS 1.2+、CA/主机名/SNI、mTLS、终止于一次连接预算）；`transport.tls` 与 `pull.http.tls` 同一 POCO；HTTPS 拉取复用 `HttpExchange`，keep-alive 复用判定含 TLS；OpenSSL 缺失时编译为 `NotImplemented` 桩 |
+| [ADR-0025 双构建系统](./adr/0025-dual-build-systems.md) | Windows 交付仍为 `MyProt.sln`（v140），Linux 交付/CI 为顶层 CMake；按平台分工、各自唯一；两套构建共享同一源码树，目标集合、文件清单与可选依赖语义必须保持一致；取代 ADR-0013 §2.1 |
 
-> 📖 ADR 英文镜像：[`en/adr/`](./en/adr/)（ADR-0001 … ADR-0023 全量翻译；中文文档仍为唯一事实来源）。
+> 📖 ADR 英文镜像：[`en/adr/`](./en/adr/)（ADR-0001 … ADR-0025 全量翻译；中文文档仍为唯一事实来源）。
 
 > ⚠️ 若 `modules/` 中的 POCO/示例与 [配置 Schema 定稿](./Config_Schema.md) 冲突时，以 Schema 定稿为准。
 

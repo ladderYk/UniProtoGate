@@ -54,7 +54,7 @@ struct Error {
 
         // ──── Internal errors ────
         InternalError,        // should never happen
-        NotImplemented        // unimplemented feature (only TlsChannel stub uses it today)
+        NotImplemented        // feature not built (e.g. TlsChannel without OpenSSL)
     };
 
     Code code;
@@ -116,7 +116,7 @@ inline bool IsRetryable(Error::Code c) {
 | `WriteFailed` | 502 | echo validation failed |
 | `ReadBackMismatch` | 503 | P1 B read-back mismatch (no retry; 503 raises an alert) |
 | `InternalError` | 500 | should never happen; pages on-call |
-| `NotImplemented` | 501 | not implemented in v1 (TlsChannel stub) |
+| `NotImplemented` | 501 | feature not built (e.g. TlsChannel without OpenSSL) |
 
 ```cpp
 /// Unexpected marker — implicitly constructs any Expected<T> carrying an Error
@@ -430,10 +430,10 @@ struct TlsTransportConfig {
     std::string certFile;            // PEM certificate + private key, must be set as a pair
     std::string keyFile;             // one of the two set -> ConfigError
     std::string caFile;              // optional CA chain; empty = system trust store
-    bool verifyServer = true;        // stub in v1, contract only
+    bool verifyServer = true;        // verify chain + host name; false = isolated-network debugging only
 };
-// Tls fields are retained so protocol authors can pre-write a TLS-capable package:
-// switching later only flips transport.type from "Tcp" to "Tls".
+// ADR-0024: TlsChannel is implemented; without OpenSSL the build degrades to a stub whose
+// Connect returns NotImplemented. The same TlsTransportConfig drives transport.tls and pull.http.tls.
 
 struct SerialTransportConfig {
     std::string portName;    // COM1, /dev/ttyUSB0
@@ -471,10 +471,13 @@ struct TransportConfig {
 | TransportType | Channel | v1 status | Failure behaviour |
 |---|---|---|---|
 | `Tcp` | `TcpChannel` (asio 1.20.0) | **implemented** | connect failure -> `ConnectionRefused`; read timeout -> `Timeout` |
-| `Tls` | `TlsChannel` (OpenSSL 1.1.1) | **v1 stub** | `IChannel::Connect` returns `NotImplemented` -> HTTP 501 |
+| `Tls` | `TlsChannel` (asio::ssl, OpenSSL) | **implemented** (TLS 1.2+, ADR-0024) | no-OpenSSL build -> stub `NotImplemented`; handshake/cert failure -> `ConnectionRefused`; timeout -> `Timeout` |
 | `Serial` | `SerialChannel` (asio serial_port) | **implemented** | open failure -> `ConnectionRefused`; read timeout -> `Timeout` |
 
-> Why TLS stays a stub: VS2015 + OpenSSL 1.1.1 integration coverage is thin, and TCP/Serial stability comes first. The dispatch path is compiled in, and the stub fails loudly instead of silently "using TLS fields but talking plain TCP" ([ADR-0002](../../adr/0002-transport-abstraction.md) *zh* §6, [ROADMAP](../../ROADMAP.md) *zh*).
+> Build degradation: OpenSSL is an optional dependency (MSBuild probes it through `MyProt.OpenSSL.props`,
+> CMake through `MYPROT_WITH_TLS` + `find_package`). When missing, the enum and factory path still compile,
+> but `Connect` fails loudly with `NotImplemented` instead of silently "using TLS fields but talking plain TCP".
+> See [ADR-0024](../adr/0024-southbound-tls.md) for the configuration and validation contract.
 
 ```cpp
 // ────────── response parser configuration ──────────

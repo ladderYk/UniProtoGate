@@ -107,15 +107,17 @@ configs/
 | `type` | string | — | 固定 `"Tcp"` |
 | `defaultPort` | uint16 | 502 | 设备未指定端口时的回退值 |
 
-**Tls**（在 Tcp 基础上增加）
+**Tls**（在 Tcp 基础上增加，TLS 1.2+，ADR-0024）
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `type` | string | — | 固定 `"Tls"` |
-| `defaultPort` | uint16 | 0 | 0 表示必须由设备显式指定 |
-| `certFile` / `keyFile` | string | — | 客户端证书/私钥路径，空 = 不使用双向认证 |
-| `caFile` | string | — | CA 证书路径 |
-| `verifyServer` | bool | true | 是否校验服务端证书 |
+| `defaultPort` | uint16 | 0 | 0 表示必须由设备显式指定（不隐式假设 443） |
+| `certFile` / `keyFile` | string | — | 客户端证书/私钥路径（mTLS）；两者必须同时为空或同时提供，只配其一 = Error |
+| `caFile` | string | — | CA 证书路径；空 = 使用平台默认信任库（文件不存在仅 Warning） |
+| `verifyServer` | bool | true | 是否校验证书链与主机名；`false` 仅用于隔离网段调试，加载期告警 |
+
+> `verifyServer=true` 时既校验证书链，也校验对端身份：DNS 名称按主机名校验并发送 SNI（SNI 与 `verifyServer` 无关），IP 字面量按证书 SAN 中的 IP 校验。握手失败 / 证书不受信 / 身份不匹配均按一次连接失败交给重连与重试预算处理。
 
 **Serial**
 
@@ -839,7 +841,7 @@ configs/
 
 | 字段 | 类型 | 必填 | 默认 | 说明 |
 |------|------|:--:|------|------|
-| `url` | string | ✓ | — | 必须以 `http://` 开头（v1 不支持 https）；不支持内嵌凭据（`user:pw@host`），鉴权走 `headers` |
+| `url` | string | ✓ | — | 必须以 `http://` 或 `https://` 开头；`https://` 走 TLS（ADR-0024）。不支持内嵌凭据（`user:pw@host`），鉴权走 `headers` |
 | `method` | string | ✗ | `GET` | `GET` / `POST`（大小写不敏感，归一化为大写） |
 | `intervalMs` | int | ✗ | `1000` | 轮询周期，须 ≥ 100 |
 | `timeoutMs` | int | ✗ | `3000` | 单次往返总超时（DNS + 连接 + 请求 + 响应），须 ≥ 100；大于 `intervalMs` 时告警（上一轮可能挤压下一轮） |
@@ -852,7 +854,19 @@ configs/
 | `maxSilenceMs` | int | ✗ | `0` | 静默看门狗：>0 时超过该时长无成功帧 → 该设备 pull 标签置 `Uncertain`（仅一次）；`0` = 关闭 |
 | `backoffBaseMs` | int | ✗ | `1000` | 连续失败时的指数退避基数（`base × 2^(n-1)`），须 ≥ 0；`0` = 不退避，固定按 `intervalMs` 重试 |
 | `backoffMaxMs` | int | ✗ | `30000` | 退避上限，须 ≥ `backoffBaseMs`；实际等待不短于 `intervalMs`。失败期间设备保持 `Bad`，最坏恢复探测延迟即本值 |
-| `keepAlive` | bool | ✗ | `true` | 跨轮复用 TCP 连接；服务端回 `Connection: close` / HTTP/1.0 未声明 keep-alive / 既无 `Content-Length` 也非 chunked 时自动重连；陈旧连接自动重试一次 |
+| `keepAlive` | bool | ✗ | `true` | 跨轮复用连接（http 复用 TCP，https 复用 TLS 连接；明文与 TLS 连接不交叉复用）；服务端回 `Connection: close` / HTTP/1.0 未声明 keep-alive / 既无 `Content-Length` 也非 chunked 时自动重连；陈旧连接自动重试一次 |
+| `tls` | object | ✗ | — | HTTPS 客户端 TLS 配置；**仅在 `url` 为 `https://` 时生效**，字段与协议级 `transport.tls` 同构，见下表 |
+
+`tls` 子对象：
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `caFile` | string | — | CA 证书路径；空 = 使用平台默认信任库 |
+| `certFile` | string | — | 客户端证书（mTLS，与 `keyFile` 成对） |
+| `keyFile` | string | — | 客户端私钥 PEM（mTLS，与 `certFile` 成对） |
+| `verifyServer` | bool | true | 是否校验服务端证书与主机名；`false` 仅用于隔离网段调试（加载期告警） |
+
+> 默认端口：`http://` → 80，`https://` → 443；`Host` 头在默认端口时省略端口号。配了 `tls` 但 URL 为 `http://` 时该子对象被忽略（不报错）。
 
 **响应契约（v1）**
 
@@ -864,7 +878,7 @@ configs/
 
 - 每条值必须命中该设备已声明的 `source=pull` 标签；未声明的标签名丢弃并限频告警（5s 一条）。
 - **质量语义**：非 2xx / DNS 失败 / 超时 / 响应头不完整 / chunk 解码失败 / JSON 解析失败 → 该设备**全部** pull 标签置 `Bad`（错误原因进日志，非 2xx 片段最多保留 256 字节）；同一段故障内 `Bad` 优先，**不再叠加** `Uncertain`。只有“HTTP 成功但响应里没有任何本设备标签”这种静默，才会在 `maxSilenceMs` 后置 `Uncertain`（保留上次值，每段静默一次）。遵循 [ADR-0006](./adr/0006-quality-semantics.md)。
-- **传输限制**：HTTP/1.1，`Content-Length`、`Transfer-Encoding: chunked`（含 chunk extension 与 trailer）或读到 EOF 定界；单响应解码后上限 1MB；不支持 gzip / 重定向 / TLS。
+- **传输限制**：HTTP/1.1，`Content-Length`、`Transfer-Encoding: chunked`（含 chunk extension 与 trailer）或读到 EOF 定界；单响应解码后上限 1MB；不支持 gzip / 重定向；`https://` 由 `tls` 子对象配置 TLS 1.2+（mTLS 可选，ADR-0024）。
 - **节奏**：一轮结束（成功/失败）后才开始计时；成功轮等待 `intervalMs`，连续失败按 `min(backoffMaxMs, backoffBaseMs × 2^(n-1))`（不低于 `intervalMs`）退避，成功一轮立即复位。
 - **观测与生命周期**：`myprot_pull_rounds_total` / `_failures_total` / `_consecutive_failures` / `_backoff_ms` / `_last_success_timestamp_seconds` / `_connections_total`（均带 `device` 标签）；纯 pull 设备拉取失败 → 生命周期 `Degraded`，恢复 → `Connected`（同设备还有 `source=poll` 标签时生命周期归轮询侧）。见 [ADR-0023 §2.8](./adr/0023-southbound-http-pull.md)。
 
@@ -1069,7 +1083,7 @@ Validate 收集**全部**错误后一次性返回（不提前终止），Warning
 
 ## 9. 扩展项索引
 
-尚未实装的扩展项统一登记在 [ROADMAP.md](./ROADMAP.md)（含写后 read-back、CAN / TLS / RBAC / 协程化 / 滚动日志 / alertSink / converters / `{Crc:*}` 子范围校验 / 端点细分限流等）。每项的状态、依赖与位置见该表。
+尚未实装的扩展项统一登记在 [ROADMAP.md](./ROADMAP.md)（含写后 read-back、CAN / RBAC / 协程化 / 滚动日志 / alertSink / converters / `{Crc:*}` 子范围校验 / 端点细分限流等）。每项的状态、依赖与位置见该表。
 
 ---
 

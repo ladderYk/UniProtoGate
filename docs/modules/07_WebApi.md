@@ -233,7 +233,7 @@ public:
 
 - **绝不写盘 / 不备份 / 不触发热重载** —— 这是与 `PUT /api/config/*` 的本质差别
 - `severity`：`error` 阻断保存；`warning` 仅提示（原 `[WARN]` 条目）
-- `ruleId`：稳定标识，现 **22 类**。第一批 9 类（帧长一致性 / 派生长度 expr / 长度偏移自检 / 设备→协议 / 标签→设备 / 标签→操作 / 模板文法 / 版本门禁 / 名称重复）；第二批 13 类（成帧参数 `Silence`·`LengthField`·`framing.type`、传输参数 `transport.type`·`host`·`serial`、TLS `caFile`/未实现告警、操作与协议命名、标签字段 `finalType`·`bitOffset`·`direction`）；未命中为 `unclassified`。规则表见 `src/Service/src/ValidationIssue.cpp`（新增一类 = 表里加一行）
+- `ruleId`：稳定标识，现 **22 类**。第一批 9 类（帧长一致性 / 派生长度 expr / 长度偏移自检 / 设备→协议 / 标签→设备 / 标签→操作 / 模板文法 / 版本门禁 / 名称重复）；第二批 13 类（成帧参数 `Silence`·`LengthField`·`framing.type`、传输参数 `transport.type`·`host`·`serial`、TLS `caFile` / `client_pair` / `verifyServer`、操作与协议命名、标签字段 `finalType`·`bitOffset`·`direction`）；未命中为 `unclassified`。规则表见 `src/Service/src/ValidationIssue.cpp`（新增一类 = 表里加一行）
 - > `[webApi]` 段消息属全局 schema 域，不经 `protocols`/`tags` 域校验，**有意不建规则**（规则表宁缺勿假：建了也永不命中）
 - `subject` / `field`：供 UI 点击定位（协议：模块/操作；标签：设备/标签）；`message` 始终是校验器原文，**不丢信息**
 - 参数非法或缺失 → `400`；方法非 GET/POST → `405`；GET 目标配置不存在 → `404`
@@ -330,7 +330,8 @@ public:
   "timeoutMs": 3000,                           // 100..60000
   "tagField": "tag", "valueField": "value", "tsField": "ts",
   "arrayOfItems": true,
-  "declaredTags": ["METER-01.Temp"]            // 设备下 source=pull 标签，用于算未命中
+  "declaredTags": ["METER-01.Temp"],         // 设备下 source=pull 标签，用于算未命中
+  "tls": { "caFile": "/etc/myprot/plant-ca.pem", "verifyServer": true }  // 仅 https:// (ADR-0024)
 }
 // 响应（请求被处理即 200，业务结果看 ok）
 { "ok": true, "status": 200, "elapsedMs": 12, "bytes": 34, "error": "",
@@ -342,7 +343,8 @@ public:
 - `ok` = 传输成功且状态码 2xx；非 2xx 时 `status` 仍回填，`error` 带状态码与最多 256 字节响应片段，`body` 为空
 - `mapped` / `unmapped` / `extra` 由 `PayloadMapper::MapJson` + `declaredTags` 计算；`bodyPreview` 最多保留前 4096 字节
 - `ok=true` 但 `mappingError` 非空 = HTTP 成功而载荷无法按 `tagField` / `valueField` 映射（如数组元素缺 value）
-- 不支持 https（v1 无 TLS）；`url` 缺失或非法、`timeoutMs` 越界、`headers` 非对象或含 CR/LF、`declaredTags` 非字符串数组 → `400`；方法非 POST → `405`
+- 支持 `http://` 与 `https://`（TLS 1.2+，[ADR-0024](../adr/0024-southbound-tls.md)）；`tls` 子对象与 `tags.json` 的 `pull.http.tls` 字段一致（`caFile` / `certFile` / `keyFile` / `verifyServer`），仅在 `https://` 时生效；构建无 OpenSSL 时返回 `ok=false` 并带明确错误
+- `url` 缺失或非法、`timeoutMs` 越界、`headers` 非对象或含 CR/LF、`declaredTags` 非字符串数组、`tls` 非对象或字段类型不符 → `400`；方法非 POST → `405`
 
 ## 7.4 reload 运行时联动（仿真器 + 实时数据）
 

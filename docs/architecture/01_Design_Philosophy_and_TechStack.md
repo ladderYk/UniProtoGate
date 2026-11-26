@@ -20,6 +20,7 @@
 ### 1.2 编码准则
 
 - 所有 I/O 操作必须异步（asio completion handler，尾部 `std::function<void(Expected<T>)>`），禁止阻塞 I/O 线程；组合逻辑用 handler 链 + `asio::steady_timer` + `shared_ptr` 操作状态表达（ADR-0010 §2）。
+- **已知例外（唯一）**：`Southbound::HttpPuller` 在专属工作线程上使用阻塞式 HTTP/1.1 客户端（[ADR-0023](../adr/0023-southbound-http-pull.md) §2.3）。理由：C++11 下把 keep-alive / chunked / 超时写成直线代码，复杂度与回归面明显低于异步状态机；线程边界收敛在适配器内部，帧与健康信号经 `io_context::post` 回投，看门狗与 `TagValueSink` 仍单线程访问。约束：**不得扩散** —— 新增第二个同步适配器前必须先出 ADR；禁止在 io_context 线程上调用任何阻塞接口。
 - 共享状态用 `shared_ptr` 管理生命周期，禁止裸指针流转跨模块；handler 捕获 `shared_ptr` 延续异步操作生命周期。
 - 对外接口禁止抛异常；内部可用 `assert` / `precondition` 但不泄漏。
 - 公共头文件禁止包含平台特定代码（`<windows.h>` 等）。
@@ -35,13 +36,13 @@
 |------|------|----------|------|
 | 编译器 | MSVC（VS2015） | **v140，Update 3**（`_MSC_FULL_VER` ≥ 190024215） | 交付硬约束；Win32 + x64 |
 | 语言标准 | C++11 | 仅 C++11，禁用更高标准特性 | 缺口由 Core 自写设施补齐（Expected/Optional/ByteView） |
-| 构建系统 | VS2015 解决方案（**唯一**） | `.sln` + `.vcxproj`（PlatformToolset v140） | CMake 配置已按 [ADR-0013](../adr/0013-infrastructure-admission.md) 移除（生成器条件与依赖获取均不成立） |
+| 构建系统 | Windows：VS2015 解决方案（唯一）；Linux：CMake（[ADR-0025](../adr/0025-dual-build-systems.md)） | `.sln` + `.vcxproj`（v140，Win32 + x64）；`CMakeLists.txt`（CMake ≥ 3.13，GCC/Clang，含 ARM 交叉编译） | 两套共享同一源码树，目标集合与文件清单必须一致；CMake 不承担 Windows 交付（ADR-0013 §2.1 已由 ADR-0025 取代） |
 | 依赖管理 | **third_party vendoring** | 版本与来源记录于 `third_party/README.md` | 无 vcpkg；升级须重过 VS2015 编译验证 |
 | 异步 I/O | standalone asio | vendoring（已过 VS2015 编译验证） | 仅回调 API，不启用协程；`ASIO_STANDALONE`（per-bus strand 已撤，见 ADR-0002 §6） |
 | JSON | nlohmann/json | **3.7.3** | 最后支持 VS2015 的版本线；配置加载（热路径不涉及 JSON） |
 | 日志 | 自研 `Core::Log` 门面（`LOG_*` 宏） | Core header-only | 同步输出 stdout/文件轮转（自研，无外部日志依赖） |
-| HTTP 服务 | 自研 HTTP/1.1 服务器（`WebApiServer`） | WebApi 模块 | cpp-httplib 0.14.3 需 C++14 未引入；管理面 TLS 预留（ADR-0008） |
-| TLS | OpenSSL | 1.1.1 系列 | 预留（TlsChannel stub / 管理面 TLS 启用时引入）；预编译库随包或客户自备 |
+| HTTP 服务 | 自研 HTTP/1.1 服务器（`WebApiServer`）+ 自研最小 HTTP 客户端（`HttpPuller`） | WebApi / Southbound 模块 | cpp-httplib 0.14.3 需 C++14 未引入；管理面 TLS 预留（ADR-0008）；南向 HTTPS 拉取已实装（ADR-0023 / ADR-0024） |
+| TLS | OpenSSL | 1.1.1+ / 3.x（系统安装或 OpenSSL-Win64） | 已实装：`TlsChannel` 与 HTTPS 拉取共用 `TlsContext`（TLS 1.2+、CA/主机名/SNI、mTLS，ADR-0024）；未找到 OpenSSL 时编译为 `NotImplemented` 桩 |
 | 错误处理 | 自写 `Expected<T>` | Core header-only | 取代 tl::expected（VS2015 编译风险） |
 | 配置重载 | `ConfigStore` 显式 reload | Service 模块 | 不引入文件监听（不引入文件监听）；PUT /api/config、POST /api/config/reload 触发 |
 | 测试 | 自研 E2E 套件（`src/Tests/E2EMain.cpp`）+ 自研 MiniTest 单元测试 | MyProt.E2E 独立进程 / tests/ | E2E 与生产共用 RuntimeGlue 装配；单元测试不依赖外部框架（MiniTest.hpp）；Mock 手写 fake（trompeloeil 移除） |
@@ -49,5 +50,5 @@
 
 ---
 
-> **文档版本**: v4.0（ADR-0010 工具链降级；v3.0 为 C++20/协程栈，已被取代）
+> **文档版本**: v4.1（ADR-0024 南向 TLS、ADR-0025 双构建系统已同步为实态）
 > **下一篇**: [分层架构与目录结构](./02_Layered_Architecture.md)

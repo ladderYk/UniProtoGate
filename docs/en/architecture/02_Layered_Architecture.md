@@ -50,7 +50,7 @@
 │  IChannel / TcpChannel   │  SimulationServer
 │  (auto-reconnect) /      │  (standalone TCP black-box sim,
 │  SerialChannel           │   own io_context)
-│  TlsChannel (stub)       │  TemplateMatcher
+│  TlsChannel (TLS/mTLS)   │  TemplateMatcher
 │  IFrameParser /          │  ResponseSynthesizer
 │  LengthFieldFrameParser  │  SimulationDataStore
 │  NativeSocket / KeepAlive│
@@ -105,12 +105,12 @@
 |------|-------------|
 | `Core` static lib (header-only, ForceLib to force symbols) | Hand-written `Expected<T>` / `Optional<T>` / `ByteView` + Config POCO (tagged struct) + `TemplateGrammar` (single template-grammar implementation) / `RuntimeSnapshot` (runtime config snapshot) / `FrameCodec` (generic frame interface, [ADR-0020](../../adr/0020-frame-layer-vs-session.md)) + `Log` / `Metrics` facades; C++11/VS2015 (`tl::expected` / `std::optional` / `std::span` are forbidden) |
 | `Engine` depends only on `Core` | Pure concrete-class toolkit (RequestBuilder / ResponseParser / MiniExpression / AutoComputeProvider); no orchestrator, no interface layer; pipeline assembly lives in the Gateway layer's `TagReader` |
-| `Transport` depends on `Core` + asio | Independent of business logic; `TlsChannel` is a stub (OpenSSL reserved, see [ROADMAP.md](../../ROADMAP.md)) |
+| `Transport` depends on `Core` + asio | Independent of business logic; `TlsContext` is the single client-side TLS policy (TLS 1.2+, CA/host-name/SNI, mTLS, ADR-0024) shared by `TlsChannel` and `Southbound::HttpPuller`; `StreamFraming` keeps TCP/TLS framing decisions identical (ADR-0021/0024) |
 | `Service` depends on `Core` + `Engine` + nlohmann/json | Config plane (load / validate / store) + `SessionContext` (session / circuit breaker) + `DeviceLifecycle`; validation is split into `ProtocolJsonParser` / `SchemaChecker` / `SemanticChecker` / `TrialRenderer`, with `ConfigDeepValidator.cpp` orchestrating only; `TrialRenderer` / `validCondition` validation reuses Engine's RequestBuilder / AutoComputeProvider / MiniExpression directly (one grammar at load time and runtime; the dependency direction is kept and constrained by [ADR-0015](../../adr/0015-service-engine-dependency-direction.md) *zh*) |
 | `Gateway` depends on `Core` + `Engine` + `Transport` | Orchestration layer; `ChannelManager` endpoint-shared bus (ADR-0002), per-device write mutex (ADR-0011 P1 C); `WriteService` owns the full scalar/variable-length write chain (optional read-back); App performs HTTP adaptation only |
 | `Polling` depends on `Core` + `Engine` + `Gateway` | Poll scheduling + `LatestValueStore` live snapshot; no standalone DataDispatcher (retracted) |
 | `Northbound` depends on `Core` + `Polling` | Northbound MQTT publishing; three internals: `MqttCodec` (`IFrameCodec` implementation, frame layer) / `MqttSession` (session state machine, no I/O) / `MqttClient` (socket + timers + send queue), [ADR-0020](../../adr/0020-frame-layer-vs-session.md) |
-| `Southbound` depends on `Core` + `Transport` + `Northbound` + `Polling` | Inbound event stream: MQTT subscription reuses `MqttClient`, TCP ingest uses `StreamFrameCodec` (`LengthField`/`Fixed` implementation of `IFrameCodec`); `IInboundTransport` is separate from `IChannel` ([ADR-0019](../../adr/0019-southbound-push-ingest.md)); writes `LatestValueStore` only through `TagValueSink`, never depends on Engine/Gateway/WebApi |
+| `Southbound` depends on `Core` + `Transport` + `Northbound` + `Polling` | Inbound event stream: MQTT subscription reuses `MqttClient`, TCP ingest uses `StreamFrameCodec` (`LengthField`/`Fixed` implementation of `IFrameCodec`); `IInboundTransport` is separate from `IChannel` ([ADR-0019](../../adr/0019-southbound-push-ingest.md)); HTTP pull is handled by `HttpPuller` ([ADR-0023](../../adr/0023-southbound-http-pull.md) / [ADR-0024](../../adr/0024-southbound-tls.md) *zh*; its blocking worker thread is the only exception to architecture/01 §1.2); writes `LatestValueStore` only through `TagValueSink`, never depends on Engine/Gateway/WebApi |
 | `WebApi` depends on `Core` + `Service` (ConfigStore) | In-house HTTP/1.1 (cpp-httplib not adopted); built-in management routes are registered in `RouteTable` (method + pattern + `:param`), business routes are still injected by the App layer via `SetExtHandler` + `HttpRouter` |
 | `Simulation` depends on `Core` + `Engine` + `Transport` | Standalone TCP **black-box simulation** (its own io_context dedicated worker thread), does not go through `IChannel`; template matching reuses the Engine grammar |
 | `App` depends on all of the above | Composition root: main.cpp wires directly + RuntimeGlue shared glue (production and E2E are isomorphic) |
@@ -121,10 +121,11 @@
 
 ```
 MyProt/                                   # repo root
-├── MyProt.sln                            # VS2015 solution (main artifact, PlatformToolset v140)
+├── MyProt.sln                            # Windows delivery build (VS2015, PlatformToolset v140)
+├── CMakeLists.txt                        # Linux delivery / CI build (CMake ≥ 3.13, ADR-0025)
 ├── README.md
 ├── docs/                                 # this documentation set (index: docs/README.md)
-│   ├── adr/                              # ADR-0001~0020 architecture decision records
+│   ├── adr/                              # ADR-0001~0025 architecture decision records
 │   ├── architecture/                      # architecture series (6 docs)
 │   ├── modules/                           # module detailed design series (12 docs)
 │   ├── protocols/                         # protocol tutorials (config↔byte mapping)
@@ -169,13 +170,16 @@ MyProt/                                   # repo root
 │   │   │   ├── IFrameParser.hpp
 │   │   │   ├── LengthFieldFrameParser.hpp
 │   │   │   ├── StreamFrameCodec.hpp     # bottom-of-stack IFrameCodec (LengthField/Fixed → fields + payload, ADR-0020/0021)
+│   │   │   ├── StreamFraming.hpp        # byte-stream framing decisions shared by TCP/TLS (ADR-0021/0024)
 │   │   │   ├── TcpChannel.hpp           # TCP channel
+│   │   │   ├── UdpChannel.hpp           # UDP datagram channel (one datagram == one frame, ADR-0002)
 │   │   │   ├── SerialChannel.hpp
-│   │   │   ├── TlsChannel.hpp           # stub (not implemented, see ROADMAP.md)
+│   │   │   ├── TlsChannel.hpp           # TLS 1.2+ channel (CA/host-name/SNI/mTLS, ADR-0024)
+│   │   │   ├── TlsContext.hpp           # client-side TLS policy (shared with HttpPuller, ADR-0024)
 │   │   │   ├── NativeSocket.hpp         # cross-platform socket wrapper
 │   │   │   └── SocketKeepAlive.hpp      # OS-level keepalive
-│   │   └── src/                          # LengthFieldFrameParser / StreamFrameCodec / TcpChannel /
-│   │                                     #   SerialChannel / TlsChannel .cpp
+│   │   └── src/                          # LengthFieldFrameParser / StreamFrameCodec / TcpChannel / UdpChannel /
+│   │                                     #   SerialChannel / TlsChannel / TlsContext .cpp
 │   │
 │   ├── Service/
 │   │   ├── MyProt.Service.vcxproj
@@ -243,10 +247,11 @@ MyProt/                                   # repo root
 │   │   │   ├── IInboundTransport.hpp    # inbound event-stream interface (ADR-0019)
 │   │   │   ├── MqttSubscriber.hpp       # subscription adapter (reuses MqttClient)
 │   │   │   ├── TcpIngestServer.hpp      # TCP listener adapter (acceptor + IFrameCodec framing)
+│   │   │   ├── HttpPuller.hpp           # HTTP pull adapter (dedicated worker thread, ADR-0023/0024)
 │   │   │   ├── PayloadMapper.hpp        # topic/JSON → (tag, value)
 │   │   │   ├── TagValueSink.hpp         # single write entry (quality/conversion/change baseline)
 │   │   │   └── SouthboundManager.hpp    # orchestration + silence watchdog + hot reload
-│   │   └── src/                          # same-name .cpp × 5
+│   │   └── src/                          # same-name .cpp × 6
 │   │
 │   ├── Tests/
 │   │   └── E2EMain.cpp                   # in-house E2E suite (MyProt.E2E standalone process)
@@ -270,6 +275,6 @@ MyProt/                                   # repo root
 
 ---
 
-> **Module composition**: App = main + RuntimeGlue + AppContext + HttpRouter; Engine = pure concrete-class toolkit; Service = ConfigStore / Loader / DeepValidator / SchemaRegistry / SessionContext / Lifecycle; WebApi = WebApiServer + AuthMiddleware; Simulation = SimulationServer black-box sim; build artifacts = MyProt.sln + .vcxproj.
+> **Module composition**: App = main + RuntimeGlue + AppContext + HttpRouter; Engine = pure concrete-class toolkit; Service = ConfigStore / Loader / DeepValidator / SchemaRegistry / SessionContext / Lifecycle; WebApi = WebApiServer + AuthMiddleware; Simulation = SimulationServer black-box sim; build artifacts = Windows: `MyProt.sln` + `.vcxproj`; Linux: top-level `CMakeLists.txt` ([ADR-0025](../../adr/0025-dual-build-systems.md)).
 > **Previous**: [Design Philosophy & Tech Stack](./01_Design_Philosophy_and_TechStack.md)
 > **Next**: [Threading Model & Data Flow](./03_Threading_and_DataFlow.md)

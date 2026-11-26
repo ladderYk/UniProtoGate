@@ -6,7 +6,7 @@
 > docs under [`docs/`](../README.md). All architecture chapters, all 12 module
 > deep-dives (including the southbound **push ingest** and **HTTP pull** paths),
 > the protocol tutorials, [Config_Schema.md](./Config_Schema.md) and the full ADR
-> set ([`adr/`](./adr/), ADR-0001 … ADR-0023) are translated.
+> set ([`adr/`](./adr/), ADR-0001 … ADR-0025) are translated.
 > [ROADMAP.md](../ROADMAP.md) is still Chinese-only and is marked *zh* where
 > linked. The Chinese documents remain the single source of truth; this mirror is
 > kept in sync as translations land.
@@ -63,7 +63,7 @@ Validate after editing: `MyProt.App.exe --validate configs` (same validators as 
 |:--:|------|------|
 | 01 | [Core](./modules/01_Core.md) | Expected<T,E>, Optional<T>, Config POCO (tagged struct), value types, ByteOrder assembly |
 | 02 | [Engine](./modules/02_Engine.md) | Expression grammar (EBNF), recursive-descent evaluator, RequestBuilder/ResponseParser primitives, AutoComputeProvider |
-| 03 | [Transport](./modules/03_Transport.md) | IChannel (endpoint generalization), IFrameParser, LengthField/Silence framing, TcpChannel, TlsChannel (stub), SerialChannel |
+| 03 | [Transport](./modules/03_Transport.md) | IChannel (endpoint generalization), IFrameParser, LengthField/Silence framing, TcpChannel, TlsChannel (TLS 1.2+, CA/host-name/SNI/mTLS), SerialChannel |
 | 04 | [Service](./modules/04_Service.md) | ConfigValidator, ConfigDirectoryLoader, ConfigStore (atomic write/backup/rollback/reload), SchemaRegistry, SessionContext circuit breaker |
 | 05 | [Gateway](./modules/05_Gateway.md) | ProtocolGateway facade, ChannelManager shared bus, TagReader pipeline, TagGrouper address coalescing |
 | 06 | [Polling](./modules/06_Polling.md) | PollingEngine grouped polling (ResultDispatch → LatestValueStore) |
@@ -79,7 +79,7 @@ Validate after editing: `MyProt.App.exe --validate configs` (same validators as 
 | Doc | Contents |
 |------|------|
 | [Config Schema](./Config_Schema.md) | Single source of truth for the config contract: JSON↔POCO mapping, template grammar, validation checklist |
-| [ADR index](./adr/) | Architecture Decision Records ADR-0001 … ADR-0023 (English translation) |
+| [ADR index](./adr/) | Architecture Decision Records ADR-0001 … ADR-0025 (English translation) |
 
 > ⚠️ If POCOs/examples in `modules/` conflict with
 > [Config_Schema.md](./Config_Schema.md), the Schema document wins.

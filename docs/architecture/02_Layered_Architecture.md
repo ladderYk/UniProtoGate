@@ -29,7 +29,7 @@
 ├────────────────────────────────────────────────────────┤
 │                南向入站层 (Southbound)                   │
 │  SouthboundManager (按设备建适配器 + 静默看门狗)         │
-│  MqttSubscriber / TcpIngestServer (IInboundTransport)   │
+│  MqttSubscriber / TcpIngestServer / HttpPuller          │
 │  PayloadMapper (topic/JSON → 标签) / TagValueSink       │
 │  (事件流语义, 写入 LatestValueStore, 不经轮询模板)      │
 ├────────────────────────────────────────────────────────┤
@@ -51,7 +51,7 @@
 │    传输层 (Transport)        │  模拟层 (Simulation)     │
 │  IChannel / TcpChannel       │  SimulationServer       │
 │  (自动重连) / SerialChannel  │  (独立 TCP 黑盒仿真,    │
-│  TlsChannel (stub)           │   自有 io_context)      │
+│  TlsChannel (TLS 1.2+/mTLS)  │   自有 io_context)      │
 │  IFrameParser /              │  TemplateMatcher        │
 │  LengthFieldFrameParser      │  ResponseSynthesizer    │
 │  NativeSocket / KeepAlive    │  SimulationDataStore    │
@@ -107,12 +107,12 @@
 |------|------|
 | `Core` 静态库（header-only，ForceLib 强制符号） | 自写 `Expected<T>` / `Optional<T>` / `ByteView` + Config POCO（tagged struct）+ `TemplateGrammar`（模板文法唯一实现）/ `RuntimeSnapshot`（运行时配置快照）/ `FrameCodec`（通用帧接口，[ADR-0020](../adr/0020-frame-layer-vs-session.md)）+ `Log` / `Metrics` 门面；C++11/VS2015（禁用 `tl::expected` / `std::optional` / `std::span`） |
 | `Engine` 仅依赖 `Core` | 纯具体类工具库（RequestBuilder / ResponseParser / MiniExpression / AutoComputeProvider），无编排器、无接口层；管线装配职责在 Gateway 层 `TagReader` |
-| `Transport` 依赖 `Core` + asio | 独立于业务；`TlsChannel` 为 stub（OpenSSL 预留，见 [ROADMAP.md](../ROADMAP.md)） |
+| `Transport` 依赖 `Core` + asio | 独立于业务；`TlsContext` 统一客户端 TLS 策略（TLS 1.2+、CA/主机名/SNI、mTLS，ADR-0024），`TlsChannel` 与 `Southbound::HttpPuller` 共用；`StreamFraming` 统一 TCP/TLS 成帧判定（ADR-0021/0024） |
 | `Service` 依赖 `Core` + `Engine` + nlohmann/json | 配置面（加载 / 校验 / 存储）+ `SessionContext`（会话 / 熔断）+ `DeviceLifecycle`；校验实现按职责拆为 `ProtocolJsonParser` / `SchemaChecker` / `SemanticChecker` / `TrialRenderer`，`ConfigDeepValidator.cpp` 只做编排；`TrialRenderer` / `validCondition` 校验直接复用 Engine 的 RequestBuilder / AutoComputeProvider / MiniExpression（加载期与运行时同一套文法；依赖方向经 [ADR-0015](../adr/0015-service-engine-dependency-direction.md) 裁决为保留并约束） |
 | `Gateway` 依赖 `Core` + `Engine` + `Transport` | 编排层；`ChannelManager` 端点共享总线（ADR-0002），per-device 写互斥（ADR-0011 P1 C）；`WriteService` 承载单寄存器/变长写全链（写后读回可选），App 只做 HTTP 适配 |
 | `Polling` 依赖 `Core` + `Engine` + `Gateway` | 轮询调度 + `LatestValueStore` 实时快照；无独立 DataDispatcher（已撤回） |
 | `Northbound` 依赖 `Core` + `Polling` | 北向 MQTT 发布；内部三段：`MqttCodec`（`IFrameCodec` 实现，帧层）/ `MqttSession`（会话状态机，无 IO）/ `MqttClient`（socket + 定时器 + 发送队列），[ADR-0020](../adr/0020-frame-layer-vs-session.md) |
-| `Southbound` 依赖 `Core` + `Transport` + `Northbound` + `Polling` | 入站事件流：MQTT 订阅复用 `MqttClient`、TCP 监听经 `StreamFrameCodec`（`IFrameCodec` 的 `LengthField`/`Fixed` 实现）；`IInboundTransport` 与 `IChannel` 分离（[ADR-0019](../adr/0019-southbound-push-ingest.md)）；只经 `TagValueSink` 写 `LatestValueStore`，不依赖 Engine/Gateway/WebApi |
+| `Southbound` 依赖 `Core` + `Transport` + `Northbound` + `Polling` | 入站事件流：MQTT 订阅复用 `MqttClient`、TCP 监听经 `StreamFrameCodec`（`IFrameCodec` 的 `LengthField`/`Fixed` 实现）；`IInboundTransport` 与 `IChannel` 分离（[ADR-0019](../adr/0019-southbound-push-ingest.md)）；HTTP 拉取由 `HttpPuller` 承载（[ADR-0023](../adr/0023-southbound-http-pull.md) / [ADR-0024](../adr/0024-southbound-tls.md)，其阻塞工作线程是 architecture/01 §1.2 的唯一例外）；只经 `TagValueSink` 写 `LatestValueStore`，不依赖 Engine/Gateway/WebApi |
 | `WebApi` 依赖 `Core` + `Service`（ConfigStore） | 自研 HTTP/1.1（cpp-httplib 未引入）；内置管理面路由由 `RouteTable`（method + pattern + `:param`）统一注册，业务路由仍由 App 层经 `SetExtHandler` + `HttpRouter` 注入 |
 | `Simulation` 依赖 `Core` + `Engine` + `Transport` | 独立 TCP **黑盒仿真**（自有 io_context 专用工作线程），不经 `IChannel`；模板匹配复用 Engine 文法 |
 | `App` 依赖以上全部 | 组合根：main.cpp 直接装配 + RuntimeGlue 共享胶水（生产与 E2E 同构） |
@@ -123,10 +123,11 @@
 
 ```
 MyProt/                                   # 仓库根
-├── MyProt.sln                            # VS2015 解决方案 (主产物, PlatformToolset v140)
+├── MyProt.sln                            # Windows 交付构建 (VS2015, PlatformToolset v140)
+├── CMakeLists.txt                        # Linux 交付 / CI 构建 (CMake ≥ 3.13, ADR-0025)
 ├── README.md
 ├── docs/                                 # 本文档体系 (索引见 docs/README.md)
-│   ├── adr/                              # ADR-0001~0020 架构决策记录
+│   ├── adr/                              # ADR-0001~0025 架构决策记录
 │   ├── architecture/                     # 架构设计系列 (6 篇)
 │   ├── modules/                          # 模块详细设计系列 (12 篇)
 │   ├── protocols/                        # 协议教学 (配置↔字节对照)
@@ -171,13 +172,16 @@ MyProt/                                   # 仓库根
 │   │   │   ├── IFrameParser.hpp
 │   │   │   ├── LengthFieldFrameParser.hpp
 │   │   │   ├── StreamFrameCodec.hpp      # IFrameCodec 栈底实现 (LengthField/Fixed → 帧字段 + payload, ADR-0020/0021)
+│   │   │   ├── StreamFraming.hpp         # 字节流成帧判定 (TCP/TLS 共用, ADR-0021/0024)
 │   │   │   ├── TcpChannel.hpp            # TCP 通道
+│   │   │   ├── UdpChannel.hpp            # UDP 数据报通道 (一报文一帧, ADR-0002)
 │   │   │   ├── SerialChannel.hpp
-│   │   │   ├── TlsChannel.hpp            # stub (未实装, 见 ROADMAP.md)
+│   │   │   ├── TlsChannel.hpp            # TLS 1.2+ 通道 (CA/主机名/SNI/mTLS, ADR-0024)
+│   │   │   ├── TlsContext.hpp            # 客户端 TLS 策略 (与 HttpPuller 共用, ADR-0024)
 │   │   │   ├── NativeSocket.hpp          # 跨平台 socket 封装
 │   │   │   └── SocketKeepAlive.hpp       # OS-level keepalive
-│   │   └── src/                          # LengthFieldFrameParser / StreamFrameCodec / TcpChannel /
-│   │                                     # SerialChannel / TlsChannel .cpp
+│   │   └── src/                          # LengthFieldFrameParser / StreamFrameCodec / TcpChannel / UdpChannel /
+│   │                                     # SerialChannel / TlsChannel / TlsContext .cpp
 │   │
 │   ├── Service/
 │   │   ├── MyProt.Service.vcxproj
@@ -245,10 +249,11 @@ MyProt/                                   # 仓库根
 │   │   │   ├── IInboundTransport.hpp     # 事件流入站接口 (ADR-0019)
 │   │   │   ├── MqttSubscriber.hpp        # 订阅适配器 (复用 MqttClient)
 │   │   │   ├── TcpIngestServer.hpp       # TCP 监听适配器 (acceptor + IFrameCodec 切帧)
+│   │   │   ├── HttpPuller.hpp            # HTTP 拉取适配器 (专属工作线程, ADR-0023/0024)
 │   │   │   ├── PayloadMapper.hpp         # topic/JSON → (tag, value)
 │   │   │   ├── TagValueSink.hpp          # 唯一写入口 (质量/换算/变化基线)
 │   │   │   └── SouthboundManager.hpp     # 编排 + 静默看门狗 + 热重载
-│   │   └── src/                          # 同名 .cpp × 5
+│   │   └── src/                          # 同名 .cpp × 6
 │   │
 │   ├── Tests/
 │   │   └── E2EMain.cpp                   # 自研 E2E 套件 (MyProt.E2E 独立进程)
@@ -272,6 +277,6 @@ MyProt/                                   # 仓库根
 
 ---
 
-> **模块构成**：App = main + RuntimeGlue + AppContext + HttpRouter；Engine = 纯具体类工具库；Service = ConfigStore / Loader / DeepValidator / SchemaRegistry / SessionContext / Lifecycle；WebApi = WebApiServer + AuthMiddleware；Simulation = SimulationServer 黑盒仿真；Northbound = MqttCodec（帧层）+ MqttSession（会话状态机）+ MqttClient（IO）+ MqttPublisher；Southbound = IInboundTransport + MqttSubscriber + TcpIngestServer + PayloadMapper + TagValueSink + SouthboundManager；构建产物 = MyProt.sln + .vcxproj。
+> **模块构成**：App = main + RuntimeGlue + AppContext + HttpRouter；Engine = 纯具体类工具库；Service = ConfigStore / Loader / DeepValidator / SchemaRegistry / SessionContext / Lifecycle；WebApi = WebApiServer + AuthMiddleware；Simulation = SimulationServer 黑盒仿真；Northbound = MqttCodec（帧层）+ MqttSession（会话状态机）+ MqttClient（IO）+ MqttPublisher；Southbound = IInboundTransport + MqttSubscriber + TcpIngestServer + HttpPuller + PayloadMapper + TagValueSink + SouthboundManager；构建产物 = Windows: `MyProt.sln` + `.vcxproj`；Linux: 顶层 `CMakeLists.txt`（[ADR-0025](../adr/0025-dual-build-systems.md)）。
 > **上一节**: [设计哲学与技术栈](./01_Design_Philosophy_and_TechStack.md)  
 > **下一节**: [线程模型与数据流](./03_Threading_and_DataFlow.md)
