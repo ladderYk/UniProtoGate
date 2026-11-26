@@ -57,6 +57,9 @@
     <ClInclude Include="include\MyProt\Core\TemplateGrammar.hpp">
       <Filter>Header Files\include_MyProt_Core</Filter>
     </ClInclude>
+    <ClInclude Include="include\MyProt\Core\Version.hpp">
+      <Filter>Header Files\include_MyProt_Core</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <!-- Core 以 header-only 为主; 非内联实现 (模板文法) 编入 .lib 供下游 link -->

@@ -2,6 +2,7 @@
 // 用法: MyProt.App.exe [--config <dir>] [--port N] [--bind <ipv4>]
 //       MyProt.App.exe --proto-init <lengthfield|fixed|serial> [--out <file>] [--force]
 //       MyProt.App.exe --validate <file.json|dir> [--json]
+//       MyProt.App.exe --version | --help
 //       (无参数默认 configs:8080, 仅环回监听)
 // E2E 测试序列已迁至 MyProt.E2E 独立工程 (2026-08-25)。
 #include <cstdlib>
@@ -25,7 +26,10 @@
 #include "MyProt/Core/ServerConfig.hpp"  // LoadedConfig.server
 #include "MyProt/Core/Value.hpp"
 #include "MyProt/Core/Log.hpp"
+#include "MyProt/Core/Version.hpp"
 #include "MyProt/Transport/TcpChannel.hpp"
+#include "MyProt/Transport/TlsChannel.hpp"
+#include "MyProt/Transport/TlsContext.hpp"   // TlsSupportBuilt() — --version/--help
 #include "MyProt/Transport/UdpChannel.hpp"
 #include "MyProt/Transport/SerialChannel.hpp"
 #include "MyProt/Gateway/ProtocolGateway.hpp"
@@ -220,6 +224,11 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
             return std::make_shared<MyProt::Transport::TcpChannel>(
                 ioCtx, channelId);
         }
+        if (proto && proto->transport.type == MyProt::Core::TransportType::Tls) {
+            // TLS 客户端通道 (ADR-0024); 证书/CA/校验开关来自协议级 transport.tls。
+            return std::make_shared<MyProt::Transport::TlsChannel>(
+                ioCtx, proto->transport.tls, channelId);
+        }
         if (proto && proto->transport.type == MyProt::Core::TransportType::Udp) {
             return std::make_shared<MyProt::Transport::UdpChannel>(
                 ioCtx, channelId);
@@ -231,7 +240,7 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
                 ioCtx, proto->transport.serial, channelId);
         }
         LOG_WARN("ChannelFactory",
-                 "设备 %s 的协议传输类型暂未支持通道创建 (仅 Tcp/Udp/Serial)",
+                 "设备 %s 的协议传输类型暂未支持通道创建 (仅 Tcp/Tls/Udp/Serial)",
                  channelId.c_str());
         return std::shared_ptr<MyProt::Transport::IChannel>();
     };
@@ -378,6 +387,8 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
     }
 
     MyProt::WebApi::WebApiServer server(apiCfg, store);
+    // 构建能力: /health 暴露南向 TLS 是否编入 (App 是唯一同时看到 Transport 与管理面的层)
+    server.SetTlsBuilt(MyProt::Transport::TlsSupportBuilt());
     // 扩展路由注册 — 一域一行; 新增接口 = 实现 handler(ctx, req) + 此处 Add 一行
     // (注册顺序即匹配优先级: "/api/data/write" 须先于 "/api/data")
     HttpRouter extRoutes;
@@ -560,6 +571,55 @@ int RunProtoInit(const std::string& kind, const std::string& outPath, bool force
     return 0;
 }
 
+// ── 发布信息 (--version / --help) ────────────────────────────
+// 版本来自 Core/Version.hpp (单一事实源); TLS 能力由 Transport 在编译期决定。
+void PrintVersion() {
+    MyProt::Core::Platform::EnableUtf8Console();
+    std::cout << "MyProt " << MyProt::Core::VersionString() << "\n";
+#if defined(_MSC_VER)
+    std::cout << "  compiler: MSVC " << _MSC_VER << "\n";
+#elif defined(__clang__)
+    std::cout << "  compiler: Clang " << __clang_major__ << "."
+              << __clang_minor__ << "." << __clang_patchlevel__ << "\n";
+#elif defined(__GNUC__)
+    std::cout << "  compiler: GCC " << __GNUC__ << "." << __GNUC_MINOR__
+              << "." << __GNUC_PATCHLEVEL__ << "\n";
+#endif
+#if defined(_WIN32)
+    std::cout << "  os: Windows";
+#elif defined(__linux__)
+    std::cout << "  os: Linux";
+#else
+    std::cout << "  os: unknown";
+#endif
+    std::cout << " (" << (sizeof(void*) == 8 ? "64-bit" : "32-bit") << ")\n";
+    std::cout << "  tls: "
+              << (MyProt::Transport::TlsSupportBuilt()
+                      ? "built (OpenSSL)"
+                      : "not built (TlsChannel stub)")
+              << "\n";
+}
+
+void PrintUsage() {
+    MyProt::Core::Platform::EnableUtf8Console();
+    std::cout
+        << "MyProt " << MyProt::Core::VersionString()
+        << " - config-driven protocol gateway\n\n"
+        << "Usage:\n"
+        << "  MyProt.App.exe [--config <dir>] [--port <n>] [--bind <ipv4>]\n"
+        << "  MyProt.App.exe --validate <file.json|dir> [--json]\n"
+        << "  MyProt.App.exe --proto-init [lengthfield|fixed|serial] [--out <file>] [--force]\n"
+        << "  MyProt.App.exe --version | --help\n\n"
+        << "Options:\n"
+        << "  --config <dir>  configuration directory (default: configs)\n"
+        << "  --port <n>      management API port (default: 8080)\n"
+        << "  --bind <ipv4>   management API bind address (default: webApi.bindAddress or 127.0.0.1)\n"
+        << "  --version, -v   print version and build capabilities, then exit\n"
+        << "  --help, -h      print this help, then exit\n\n"
+        << "The management API is loopback-only by default (ADR-0008).\n"
+        << "Docs: docs/README.md\n";
+}
+
 int main(int argc, char* argv[]) {
     // 无参数 = 默认启动网关 (configs 目录, API 8080); 不再默认执行 E2E 测试
     std::string dir = "configs";
@@ -572,6 +632,8 @@ int main(int argc, char* argv[]) {
     bool validate = false;
     bool validateJson = false;
     bool force = false;
+    bool showVersion = false;
+    bool showHelp = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--config" && i + 1 < argc) {
@@ -592,10 +654,17 @@ int main(int argc, char* argv[]) {
             protoInitOut = argv[++i];
         } else if (a == "--force") {
             force = true;
+        } else if (a == "--version" || a == "-v") {
+            showVersion = true;
+        } else if (a == "--help" || a == "-h" || a == "/?") {
+            showHelp = true;
         } else if (!a.empty() && a[0] >= '0' && a[0] <= '9') {
             portArg = std::strtoul(a.c_str(), 0, 10);   // 兼容旧式位置端口参数
         }
     }
+    // 发布信息优先于一切子命令: 不读配置、不建通道、不占端口
+    if (showHelp) { PrintUsage(); return 0; }
+    if (showVersion) { PrintVersion(); return 0; }
     // 脚手架 / 校验都是独立子命令: 只读写文件, 不启动网关
     if (protoInit) return RunProtoInit(protoInitKind, protoInitOut, force);
     if (validate) return RunValidate(validateTarget, validateJson);

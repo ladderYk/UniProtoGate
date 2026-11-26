@@ -131,6 +131,7 @@
     <ClInclude Include="include\MyProt\Core\Metrics.hpp" />
     <ClInclude Include="include\MyProt\Core\RuntimeSnapshot.hpp" />
     <ClInclude Include="include\MyProt\Core\TemplateGrammar.hpp" />
+    <ClInclude Include="include\MyProt\Core\Version.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

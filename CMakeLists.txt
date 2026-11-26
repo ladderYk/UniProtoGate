@@ -10,12 +10,38 @@
 # 约束: C++11 (ADR-0010), 不使用 C++14/17 特性。
 
 cmake_minimum_required(VERSION 3.13)
-project(MyProt VERSION 2.1.0 LANGUAGES CXX)
 
-# 发布版本: 预发布加后缀 (如 "-rc.1"), 正式版留空。
-# project() 的 VERSION 只接受纯数字, 带后缀的完整版本只用于包名与发布元数据。
-set(MYPROT_VERSION_SUFFIX "-rc.1")
+# ── 版本单一事实源 ──
+# src/Core/include/MyProt/Core/Version.hpp 同时服务两套构建:
+#   MSBuild 直接编译该头文件, CMake 在配置期解析宏。版本只在头文件里改一处,
+#   包名 / --version / /health 自动一致 (ADR-0025 等价性契约)。
+set(MYPROT_VERSION_HEADER
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Core/include/MyProt/Core/Version.hpp")
+if(NOT EXISTS "${MYPROT_VERSION_HEADER}")
+    message(FATAL_ERROR "MyProt: version header not found: ${MYPROT_VERSION_HEADER}")
+endif()
+file(READ "${MYPROT_VERSION_HEADER}" _myprot_version_header)
+
+foreach(_part MAJOR MINOR PATCH)
+    if(NOT "${_myprot_version_header}" MATCHES "#define MYPROT_VERSION_${_part} ([0-9]+)")
+        message(FATAL_ERROR
+            "MyProt: cannot parse MYPROT_VERSION_${_part} from ${MYPROT_VERSION_HEADER}")
+    endif()
+    set("MYPROT_VERSION_${_part}" "${CMAKE_MATCH_1}")
+endforeach()
+
+if(NOT "${_myprot_version_header}" MATCHES "#define MYPROT_VERSION_SUFFIX \"([^\"]*)\"")
+    message(FATAL_ERROR
+        "MyProt: cannot parse MYPROT_VERSION_SUFFIX from ${MYPROT_VERSION_HEADER}")
+endif()
+set(MYPROT_VERSION_SUFFIX "${CMAKE_MATCH_1}")
+
+# project() 的 VERSION 只接受纯数字, 带后缀的完整版本用于包名与发布元数据。
+project(MyProt VERSION
+    "${MYPROT_VERSION_MAJOR}.${MYPROT_VERSION_MINOR}.${MYPROT_VERSION_PATCH}"
+    LANGUAGES CXX)
 set(MYPROT_VERSION "${PROJECT_VERSION}${MYPROT_VERSION_SUFFIX}")
+message(STATUS "MyProt: version ${MYPROT_VERSION}")
 
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

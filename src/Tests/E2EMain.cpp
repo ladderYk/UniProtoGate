@@ -1754,6 +1754,11 @@ int RunE2E() {
               healthResp.find("\"ok\"") != std::string::npos);
         Check("GET /health reports authRequired",
               healthResp.find("\"authRequired\":false") != std::string::npos);
+        // 发布契约: 版本来自 Core/Version.hpp, tls 为编译期能力 (此处未注入 → false)
+        Check("GET /health reports version",
+              healthResp.find("\"version\":\"") != std::string::npos);
+        Check("GET /health reports tls",
+              healthResp.find("\"tls\":") != std::string::npos);
 
         // 路由表可枚举 (P2-3): method + pattern 统一注册, 不再散落 if 链
         const std::vector<std::string> routes = server.DescribeRoutes();

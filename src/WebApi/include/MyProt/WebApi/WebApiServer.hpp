@@ -57,6 +57,10 @@ public:
     /// Register the extension-route handler (must be called before Start; when unregistered /api/sim/* -> 404)
     void SetExtHandler(ExtHandler h) { _ext = h; }
 
+    /// Build capability reported by /health (App injects it before Start; default = false).
+    /// WebApi must not link Transport, so the flag is passed down instead of probing TLS here.
+    void SetTlsBuilt(bool built) { _tlsBuilt = built; }
+
     /// Register the SSE streaming route (must be called before Start; when unregistered the streaming branch is not enabled)
     /// GET <pathPrefix>[?query] pushes the first frame immediately after connecting, then a snapshot every intervalMs;
     /// frame format "data: {json}\n\n" (text/event-stream), cleaned up on client disconnect/Stop
@@ -151,6 +155,7 @@ private:
     static void StreamClose(const std::shared_ptr<StreamSession>& session);
 
     Core::WebApiConfig _config;
+    bool _tlsBuilt;                 // build capability reported by /health (set by App)
     Service::ConfigStore& _store;
     std::string _token;             // from MYPROT_API_TOKEN; must not be empty when requireAuth
     AuthMiddleware _auth;

@@ -5,6 +5,7 @@
 #include "MyProt/WebApi/WebApiServer.hpp"
 #include "MyProt/WebApi/QueryString.hpp"
 #include "MyProt/Core/Metrics.hpp"
+#include "MyProt/Core/Version.hpp"
 #include "MyProt/Core/Platform.hpp"     // 跨平台环境变量读取
 #include "MyProt/Service/SchemaRegistry.hpp"
 #include <cstdlib>
@@ -164,7 +165,7 @@ std::string QueryParamValue(const std::string& path, const char* key) {
 // ────────── 生命周期 ──────────
 
 WebApiServer::WebApiServer(const Core::WebApiConfig& config, Service::ConfigStore& store)
-    : _config(config), _store(store)
+    : _config(config), _tlsBuilt(false), _store(store)
     , _token(ReadEnvValue(kTokenEnvVar)), _auth(_token)
     , _limiter(config.rateLimitRps, config.rateLimitBurst)
     , _io(), _acceptor(_io), _running(false)
@@ -500,10 +501,14 @@ void WebApiServer::RegisterRoutes() {
 
     // ── /health 免认证 (存活探针) ──
     // authRequired: 前端据此决定是否展示登录页与「退出」; 关闭认证时退出无意义
+    // version/tls: 发布脚本与运维据此确认实际运行的构建
     _routes.Add("GET", "/health", [this](const RouteRequest&) -> Response {
         return Response(200, "application/json",
-                        std::string("{\"status\":\"ok\",\"authRequired\":") +
-                            (_config.requireAuth ? "true" : "false") + "}");
+                        std::string("{\"status\":\"ok\",\"version\":\"") +
+                            Core::VersionString() +
+                            "\",\"authRequired\":" +
+                            (_config.requireAuth ? "true" : "false") +
+                            ",\"tls\":" + (_tlsBuilt ? "true" : "false") + "}");
     });
 
     // ── /metrics 免认证 (Prometheus 抓取; architecture/05 可观测性) ──
