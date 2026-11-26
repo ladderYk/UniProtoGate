@@ -3,8 +3,8 @@
 // round. A private worker thread runs the blocking exchange; frames are posted back to the
 // manager's io_context so the watchdog / sink / binding state stays single-threaded.
 // The TCP connection is reused across rounds (HTTP/1.1 keep-alive); consecutive failures
-// back off exponentially. v1 scope: plain http://, GET/POST, Content-Length / chunked /
-// read-to-EOF. No TLS / gzip / redirects.
+// back off exponentially. Scope: http:// and https:// (TLS 1.2+, ADR-0024), GET/POST,
+// Content-Length / chunked / read-to-EOF. No gzip / redirects.
 
 #pragma once
 #include <asio.hpp>
@@ -43,11 +43,15 @@ public:
     typedef std::function<void(const std::string&, bool)> HealthHandler;
     void SetHealthHandler(HealthHandler handler) { _onHealth = handler; }
 
-    /// Split "http://host[:port][/path]" (exposed for unit tests).
-    /// Rejects https, credentials, empty hosts and out-of-range ports.
+    /// Split "http://host[:port][/path]" or "https://host[:port][/path]"
+    /// (exposed for unit tests). Rejects unknown schemes, credentials, empty
+    /// hosts and out-of-range ports. Defaults: http -> 80, https -> 443.
     static bool ParseUrl(const std::string& url,
                          std::string& host, uint16_t& port,
                          std::string& path, std::string& err);
+    static bool ParseUrl(const std::string& url,
+                         std::string& host, uint16_t& port,
+                         std::string& path, bool& tls, std::string& err);
 
     /// Delay before the next round (exposed for unit tests).
     /// failures == 0 -> intervalMs; otherwise exponential backoff
@@ -78,7 +82,8 @@ private:
         std::string host;
         uint16_t port;
         std::string path;
-        Endpoint() : port(80) {}
+        bool tls;
+        Endpoint() : port(80), tls(false) {}
     };
 
     void BuildRequest();

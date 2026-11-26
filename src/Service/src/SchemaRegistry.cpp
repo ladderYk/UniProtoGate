@@ -162,7 +162,7 @@ Fields IngestTcpFields() {
 // ── 南向拉取接入块 (设备层, ADR-0023): pull.type 选择分支 ──
 Fields PullHttpFields() {
     return Fields{
-        Plain("url", "string", true, "", "http://host[:port][/path]; v1 不支持 https"),
+        Plain("url", "string", true, "", "http://host[:port][/path] 或 https://host[:port][/path] (HTTPS 走 TLS, ADR-0024)"),
         EnumF("method", false, "GET", "HTTP 方法", { "GET", "POST" }),
         Plain("intervalMs", "int", false, "1000",
               "两轮拉取之间的间隔(ms, >=100); 上一轮结束后才开始计时"),
@@ -183,7 +183,15 @@ Fields PullHttpFields() {
         Plain("backoffMaxMs", "int", false, "30000",
               "退避上限(ms); 须 >= backoffBaseMs"),
         Plain("keepAlive", "bool", false, "true",
-              "复用 TCP 连接 (HTTP/1.1 keep-alive); 服务端要求关闭时自动重连")
+              "复用 TCP 连接 (HTTP/1.1 keep-alive); 服务端要求关闭时自动重连"),
+        ObjF("tls", false, "HTTPS 客户端 TLS 配置; 仅在 url 为 https:// 时生效 (ADR-0024)", Fields{
+            Plain("caFile", "string", false, "",
+                  "CA 证书路径; 空 = 系统默认信任库"),
+            Plain("certFile", "string", false, "", "客户端证书 (双向认证; 与 keyFile 成对)"),
+            Plain("keyFile", "string", false, "", "客户端私钥 PEM (双向认证; 与 certFile 成对)"),
+            Plain("verifyServer", "bool", false, "true",
+                  "是否校验服务端证书与主机名; false 仅用于隔离网段调试")
+        })
     };
 }
 

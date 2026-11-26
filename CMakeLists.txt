@@ -26,11 +26,25 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(MYPROT_BUILD_TESTS "Build unit tests and the E2E runner" ON)
+# Southbound TLS (ADR-0024). Requires OpenSSL headers + import libraries.
+# When OFF or not found, TlsChannel compiles to a NotImplemented stub.
+option(MYPROT_WITH_TLS "Build southbound TLS support (requires OpenSSL)" ON)
 
 set(MYPROT_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
 set(MYPROT_THIRD_PARTY ${MYPROT_ROOT}/third_party)
 
 find_package(Threads REQUIRED)
+
+if(MYPROT_WITH_TLS)
+    find_package(OpenSSL QUIET)
+    if(OpenSSL_FOUND)
+        message(STATUS "MyProt: TLS enabled (OpenSSL ${OPENSSL_VERSION})")
+    else()
+        message(WARNING
+            "MyProt: OpenSSL not found - building TlsChannel as a stub. "
+            "Install libssl-dev / OpenSSL-Win64 and reconfigure to enable TLS.")
+    endif()
+endif()
 
 # ── 公共编译设置 ──
 add_library(myprot_build_flags INTERFACE)
@@ -80,9 +94,14 @@ add_library(myprot_transport STATIC
     src/Transport/src/StreamFrameCodec.cpp
     src/Transport/src/TcpChannel.cpp
     src/Transport/src/TlsChannel.cpp
+    src/Transport/src/TlsContext.cpp
     src/Transport/src/UdpChannel.cpp
 )
 target_link_libraries(myprot_transport PUBLIC myprot_core)
+if(MYPROT_WITH_TLS AND OpenSSL_FOUND)
+    target_link_libraries(myprot_transport PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(myprot_transport PUBLIC MYPROT_HAS_OPENSSL)
+endif()
 
 add_library(myprot_gateway STATIC
     src/Gateway/src/ChannelManager.cpp
@@ -214,6 +233,7 @@ if(MYPROT_BUILD_TESTS)
     add_executable(MyProt.Transport.Tests
         tests/Transport.Tests/FrameParserTests.cpp
         tests/Transport.Tests/TcpChannelTests.cpp
+        tests/Transport.Tests/TlsChannelTests.cpp
         tests/Transport.Tests/UdpChannelTests.cpp
         tests/Transport.Tests/StreamFrameSpecTests.cpp
     )

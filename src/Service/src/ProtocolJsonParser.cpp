@@ -594,6 +594,17 @@ bool ParsePullDoc(const json& j, Core::PullConfig& pull, std::string& err) {
             c.headers[it.key()] = it.value().get<std::string>();
         }
     }
+    // HTTPS 客户端 TLS (ADR-0024); 仅在 url 为 https:// 时生效
+    if (h.contains("tls")) {
+        const json& t = h.at("tls");
+        if (!t.is_object()) { err = "pull.http.tls 须为对象"; return false; }
+        if (!OptStr(t, "caFile", c.tls.caFile, err)
+                || !OptStr(t, "certFile", c.tls.certFile, err)
+                || !OptStr(t, "keyFile", c.tls.keyFile, err)
+                || !OptBool(t, "verifyServer", c.tls.verifyServer, err)) {
+            return false;
+        }
+    }
     return true;
 }
 

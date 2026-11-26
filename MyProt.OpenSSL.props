@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MyProt.OpenSSL.props — optional southbound TLS dependency (ADR-0024).
+
+  Imported by the projects that compile or link Transport. When an OpenSSL
+  development tree is found (default: C:\Program Files\OpenSSL-Win64, or a
+  vendored third_party\openssl), it:
+
+    1. adds the include directory for TlsContext.cpp / TlsChannel.cpp;
+    2. defines MYPROT_HAS_OPENSSL for every translation unit of that project;
+    3. adds the import-library directory for the final link (libssl.lib /
+       libcrypto.lib are pulled in through #pragma comment in TlsContext.cpp);
+    4. copies the OpenSSL DLLs next to the built executable.
+
+  When OpenSSL is absent the props is a no-op and TlsChannel compiles to a stub
+  that fails with NotImplemented — every other feature keeps working.
+
+  Override the location with /p:MyProtOpenSslRoot=<path> or an environment
+  variable of the same name.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Label="MyProtOpenSSL">
+    <MyProtOpenSslRoot Condition="'$(MyProtOpenSslRoot)'=='' and Exists('C:\Program Files\OpenSSL-Win64\include\openssl\ssl.h')">C:\Program Files\OpenSSL-Win64</MyProtOpenSslRoot>
+    <MyProtOpenSslRoot Condition="'$(MyProtOpenSslRoot)'=='' and Exists('$(MSBuildThisFileDirectory)third_party\openssl\include\openssl\ssl.h')">$(MSBuildThisFileDirectory)third_party\openssl</MyProtOpenSslRoot>
+    <MyProtOpenSslLibDir Condition="'$(Configuration)'=='Debug'">MDd</MyProtOpenSslLibDir>
+    <MyProtOpenSslLibDir Condition="'$(Configuration)'!='Debug'">MD</MyProtOpenSslLibDir>
+    <MyProtOpenSslPlatformDir Condition="'$(Platform)'=='Win32'">x86</MyProtOpenSslPlatformDir>
+    <MyProtOpenSslPlatformDir Condition="'$(Platform)'!='Win32'">x64</MyProtOpenSslPlatformDir>
+    <MyProtHasOpenSsl Condition="Exists('$(MyProtOpenSslRoot)\include\openssl\ssl.h') and Exists('$(MyProtOpenSslRoot)\lib\VC\$(MyProtOpenSslPlatformDir)\$(MyProtOpenSslLibDir)\libssl.lib')">true</MyProtHasOpenSsl>
+    <MyProtHasOpenSsl Condition="'$(MyProtHasOpenSsl)'==''">false</MyProtHasOpenSsl>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup Condition="'$(MyProtHasOpenSsl)'=='true'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(MyProtOpenSslRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>MYPROT_HAS_OPENSSL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(MyProtOpenSslRoot)\lib\VC\$(MyProtOpenSslPlatformDir)\$(MyProtOpenSslLibDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <!-- Static libraries have no runtime output; only copy for exe/dll targets. -->
+  <Target Name="MyProtCopyOpenSslDlls" AfterTargets="Build"
+          Condition="'$(MyProtHasOpenSsl)'=='true' and '$(MyProtCopyOpenSslDlls)'!='false' and '$(ConfigurationType)'!='StaticLibrary'">
+    <ItemGroup>
+      <_MyProtOpenSslDlls Include="$(MyProtOpenSslRoot)\bin\*.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_MyProtOpenSslDlls)"
+          DestinationFolder="$(OutDir)"
+          SkipUnchangedFiles="true"
+          ContinueOnError="true" />
+  </Target>
+</Project>

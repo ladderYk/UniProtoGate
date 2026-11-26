@@ -12,6 +12,9 @@
     <ClCompile Include="TcpChannelTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TlsChannelTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="UdpChannelTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

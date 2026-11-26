@@ -11,6 +11,13 @@
 #include "MyProt/Core/Log.hpp"
 #include "MyProt/Core/Metrics.hpp"
 #include "MyProt/Southbound/TagValueSink.hpp"
+#include "MyProt/Transport/TlsContext.hpp"
+
+#if defined(MYPROT_HAS_OPENSSL)
+#include <asio/ssl.hpp>
+#include <asio/ssl/host_name_verification.hpp>
+#include <openssl/ssl.h>
+#endif
 
 namespace MyProt { namespace Southbound {
 
@@ -41,13 +48,14 @@ bool IsControlledHeader(const std::string& lowerName) {
 
 /// Build the HTTP/1.1 request bytes. Shared by the scheduled pull loop and the
 /// one-shot Probe so the management plane previews exactly what the gateway sends.
+/// `tls` only affects the default port that is omitted from the Host header.
 void BuildHttpRequest(const Core::HttpPullConfig& cfg,
-                      const std::string& host, uint16_t port,
+                      const std::string& host, uint16_t port, bool tls,
                       const std::string& path, std::string& out) {
     std::ostringstream head;
     head << cfg.method << " " << path << " HTTP/1.1\r\n";
     head << "Host: " << host;
-    if (port != 80) head << ":" << port;
+    if (port != (tls ? 443 : 80)) head << ":" << port;
     head << "\r\n";
     head << "User-Agent: MyProt/1.0\r\n";
     head << "Accept: application/json\r\n";
@@ -156,10 +164,16 @@ public:
         : _resolver(_io)
         , _socket(_io)
         , _timer(_io)
+#if defined(MYPROT_HAS_OPENSSL)
+        , _sslCtx(asio::ssl::context::tls_client)
+#endif
         , _connected(false)
+        , _connectedTls(false)
         , _port(0)
         , _timeoutMs(0)
         , _wantKeepAlive(false)
+        , _wantTls(false)
+        , _tlsCtxReady(false)
         , _done(false)
         , _ok(false)
         , _answered(false)
@@ -183,13 +197,15 @@ public:
     /// 一轮请求/响应。复用的 keep-alive 连接若已被对端静默关闭
     /// (一个响应字节都没收到), 自动新建连接重试一次。
     bool Exchange(const std::string& host, uint16_t port,
-                  const std::string& request, int timeoutMs, bool keepAlive,
+                  const std::string& request, int timeoutMs, bool keepAlive, bool tls,
+                  const Core::TlsTransportConfig& tlsCfg,
                   std::string& body, std::string& err) {
-        const bool reuse = _connected && keepAlive
+        const bool reuse = _connected && keepAlive && _connectedTls == tls
             && _host == host && _port == port;
         if (!reuse) Close();
 
-        if (ExchangeOnce(host, port, request, timeoutMs, keepAlive, body, err)) {
+        if (ExchangeOnce(host, port, request, timeoutMs, keepAlive, tls, tlsCfg,
+                         body, err)) {
             return true;
         }
         if (!reuse || _answered) return false;
@@ -198,7 +214,8 @@ public:
         Close();
         body.clear();
         err.clear();
-        return ExchangeOnce(host, port, request, timeoutMs, keepAlive, body, err);
+        return ExchangeOnce(host, port, request, timeoutMs, keepAlive, tls, tlsCfg,
+                            body, err);
     }
 
     /// 跨线程打断: post 到本连接的 io_context, 由工作线程自己关闭 socket。
@@ -230,13 +247,21 @@ public:
 private:
     bool ExchangeOnce(const std::string& host, uint16_t port,
                       const std::string& request, int timeoutMs, bool keepAlive,
+                      bool tls, const Core::TlsTransportConfig& tlsCfg,
                       std::string& body, std::string& err) {
         _host = host;
         _port = port;
         _request = request;
         _timeoutMs = timeoutMs;
         _wantKeepAlive = keepAlive;
+        _wantTls = tls;
+        _tlsCfg = tlsCfg;
         ResetRound();
+
+        if (tls && !Transport::TlsSupportBuilt()) {
+            err = "HTTPS 需要 TLS 支持, 但当前构建未包含 OpenSSL";
+            return false;
+        }
 
         std::shared_ptr<HttpExchange> self = shared_from_this();
         // run() 在上轮返回后会让 io_context 处于 stopped, 必须 restart 才能复用.
@@ -252,22 +277,22 @@ private:
             WriteRequest();
         } else {
             _resolver.async_resolve(host, std::to_string(port),
-                [self](const asio::error_code& ec,
-                       asio::ip::tcp::resolver::results_type results) {
+                [self, host](const asio::error_code& ec,
+                             asio::ip::tcp::resolver::results_type results) {
                     if (ec) {
                         self->Finish(false, "DNS 解析失败: " + ec.message());
                         return;
                     }
                     asio::async_connect(self->_socket, results,
-                        [self](const asio::error_code& cec,
-                               const asio::ip::tcp::endpoint&) {
+                        [self, host](const asio::error_code& cec,
+                                     const asio::ip::tcp::endpoint&) {
                             if (cec) {
                                 self->Finish(false, "连接失败: " + cec.message());
                                 return;
                             }
                             self->_connected = true;
                             ++self->_connectionsOpened;
-                            self->WriteRequest();
+                            self->AfterTcpConnected(host);
                         });
                 });
         }
@@ -304,8 +329,75 @@ private:
         _headEnd = std::string::npos;
     }
 
+    /// TCP 连接建立后的下一步: plain HTTP 直接发请求, HTTPS 先完成握手。
+    void AfterTcpConnected(const std::string& host) {
+#if defined(MYPROT_HAS_OPENSSL)
+        if (_wantTls) {
+            asio::error_code ec;
+            // 上下文必须在构造 ssl::stream 之前配置完: SSL_new 会把当时的
+            // verify_mode 复制到 SSL 对象, 之后 set_verify_callback 只改写
+            // callback 而保留原有 mode。先建流再配置会让 verify_peer 失效。
+            if (!_tlsCtxReady) {
+                std::string cerr;
+                if (!Transport::ConfigureClientTlsContext(&_sslCtx, _tlsCfg, cerr)) {
+                    Finish(false, cerr);
+                    return;
+                }
+                _tlsCtxReady = true;
+            }
+            // 每轮新连接都重建 TLS 层, 旧层已在 Close()/上一轮结束后释放。
+            _tls.reset(new asio::ssl::stream<asio::ip::tcp::socket&>(_socket, _sslCtx));
+            // 对端身份校验: 仅靠证书链会接受该 CA 签发的任意主机证书。
+            // host_name_verification 对 IP 字面量走 X509_check_ip_asc,
+            // 因此 IP 主机同样必须保持校验。verifyServer=false 才跳过。
+            if (_tlsCfg.verifyServer) {
+                _tls->set_verify_callback(asio::ssl::host_name_verification(host), ec);
+                if (ec) {
+                    Finish(false, "TLS 主机名校验配置失败: " + ec.message());
+                    return;
+                }
+            }
+            // SNI 与证书校验正交: 只对 DNS 名称发送, IP 字面量不发。
+            if (!Transport::IsIpLiteral(host)) {
+                if (SSL_set_tlsext_host_name(_tls->native_handle(), host.c_str()) != 1) {
+                    Finish(false, "TLS SNI 配置失败");
+                    return;
+                }
+            }
+            std::shared_ptr<HttpExchange> self = shared_from_this();
+            _tls->async_handshake(asio::ssl::stream_base::client,
+                [self](const asio::error_code& hec) {
+                    if (self->_done) return;
+                    if (hec) {
+                        self->Finish(false, "TLS 握手失败: " + hec.message());
+                        return;
+                    }
+                    self->_connectedTls = true;
+                    self->WriteRequest();
+                });
+            return;
+        }
+#else
+        (void)host;
+#endif
+        WriteRequest();
+    }
+
     void WriteRequest() {
         std::shared_ptr<HttpExchange> self = shared_from_this();
+#if defined(MYPROT_HAS_OPENSSL)
+        if (_tls && _wantTls) {
+            asio::async_write(*_tls, asio::buffer(_request),
+                [self](const asio::error_code& wec, std::size_t) {
+                    if (wec) {
+                        self->Finish(false, "发送请求失败: " + wec.message());
+                        return;
+                    }
+                    self->ReadNext();
+                });
+            return;
+        }
+#endif
         asio::async_write(_socket, asio::buffer(_request),
             [self](const asio::error_code& wec, std::size_t) {
                 if (wec) {
@@ -318,6 +410,15 @@ private:
 
     void ReadNext() {
         std::shared_ptr<HttpExchange> self = shared_from_this();
+#if defined(MYPROT_HAS_OPENSSL)
+        if (_tls && _wantTls) {
+            _tls->async_read_some(asio::buffer(_chunk),
+                [self](const asio::error_code& rec, std::size_t n) {
+                    self->HandleRead(rec, n);
+                });
+            return;
+        }
+#endif
         _socket.async_read_some(asio::buffer(_chunk),
             [self](const asio::error_code& rec, std::size_t n) {
                 self->HandleRead(rec, n);
@@ -522,6 +623,7 @@ private:
             asio::error_code ignored;
             _socket.close(ignored);
             _connected = false;
+            _connectedTls = false;
         }
         _timer.cancel();
     }
@@ -530,20 +632,30 @@ private:
         asio::error_code ignored;
         _socket.close(ignored);
         _connected = false;
+        _connectedTls = false;
     }
 
     asio::io_context _io;
     asio::ip::tcp::resolver _resolver;
     asio::ip::tcp::socket _socket;
     asio::steady_timer _timer;
+#if defined(MYPROT_HAS_OPENSSL)
+    // Declared after _socket so it is destroyed first (it holds a socket reference).
+    asio::ssl::context _sslCtx;
+    std::unique_ptr<asio::ssl::stream<asio::ip::tcp::socket&> > _tls;
+#endif
 
     bool _connected;
+    bool _connectedTls;      // current connection completed the TLS handshake
     std::string _host;
     uint16_t _port;
 
     std::string _request;
     int _timeoutMs;
     bool _wantKeepAlive;
+    bool _wantTls;
+    Core::TlsTransportConfig _tlsCfg;
+    bool _tlsCtxReady;        // the context was configured once for this endpoint
 
     bool _done;
     bool _ok;
@@ -579,7 +691,8 @@ HttpPuller::HttpPuller(asio::io_context& io,
     , _reportedConnections(0)
     , _stop(false)
     , _running(false) {
-    if (!ParseUrl(_cfg.url, _endpoint.host, _endpoint.port, _endpoint.path, _urlError)) {
+    if (!ParseUrl(_cfg.url, _endpoint.host, _endpoint.port, _endpoint.path,
+                  _endpoint.tls, _urlError)) {
         return;
     }
     _exchange = std::make_shared<HttpExchange>();
@@ -593,14 +706,24 @@ HttpPuller::~HttpPuller() {
 bool HttpPuller::ParseUrl(const std::string& url,
                           std::string& host, uint16_t& port,
                           std::string& path, std::string& err) {
+    bool tls = false;
+    return ParseUrl(url, host, port, path, tls, err);
+}
+
+bool HttpPuller::ParseUrl(const std::string& url,
+                          std::string& host, uint16_t& port,
+                          std::string& path, bool& tls, std::string& err) {
     host.clear();
     path = "/";
-    port = 80;
-    if (url.compare(0, 7, "http://") != 0) {
-        err = "URL 必须以 http:// 开头 (v1 不支持 https)";
+    tls = false;
+    if (url.compare(0, 8, "https://") == 0) {
+        tls = true;
+    } else if (url.compare(0, 7, "http://") != 0) {
+        err = "URL 必须以 http:// 或 https:// 开头";
         return false;
     }
-    std::string rest = url.substr(7);
+    port = tls ? 443 : 80;
+    std::string rest = url.substr(tls ? 8 : 7);
     if (rest.empty()) {
         err = "URL 缺少 host";
         return false;
@@ -675,7 +798,8 @@ bool HttpPuller::ParseUrl(const std::string& url,
 }
 
 void HttpPuller::BuildRequest() {
-    BuildHttpRequest(_cfg, _endpoint.host, _endpoint.port, _endpoint.path, _request);
+    BuildHttpRequest(_cfg, _endpoint.host, _endpoint.port, _endpoint.tls,
+                     _endpoint.path, _request);
 }
 
 void HttpPuller::Start(FrameHandler onFrame, ErrorHandler onError) {
@@ -832,7 +956,7 @@ bool HttpPuller::Exchange(const Endpoint& ep, const std::string& request,
                           std::string& body, std::string& err) {
     if (!_exchange) _exchange = std::make_shared<HttpExchange>();
     return _exchange->Exchange(ep.host, ep.port, request, _cfg.timeoutMs,
-                               _cfg.keepAlive, body, err);
+                               _cfg.keepAlive, ep.tls, _cfg.tls, body, err);
 }
 
 HttpPuller::ProbeResult HttpPuller::Probe(const Core::HttpPullConfig& cfg) {
@@ -840,8 +964,9 @@ HttpPuller::ProbeResult HttpPuller::Probe(const Core::HttpPullConfig& cfg) {
     std::string host;
     std::string path;
     std::string err;
+    bool tls = false;
     uint16_t port = 0;
-    if (!ParseUrl(cfg.url, host, port, path, err)) {
+    if (!ParseUrl(cfg.url, host, port, path, tls, err)) {
         result.error = err;
         return result;
     }
@@ -851,14 +976,14 @@ HttpPuller::ProbeResult HttpPuller::Probe(const Core::HttpPullConfig& cfg) {
     Core::HttpPullConfig probeCfg = cfg;
     probeCfg.keepAlive = false;
     std::string request;
-    BuildHttpRequest(probeCfg, host, port, path, request);
+    BuildHttpRequest(probeCfg, host, port, tls, path, request);
 
     std::shared_ptr<HttpExchange> exchange = std::make_shared<HttpExchange>();
     std::string body;
     const std::chrono::steady_clock::time_point started =
         std::chrono::steady_clock::now();
     const bool ok = exchange->Exchange(host, port, request, probeCfg.timeoutMs,
-                                       false, body, err);
+                                       false, tls, probeCfg.tls, body, err);
     result.elapsedMs = static_cast<int>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started).count());

@@ -36,6 +36,12 @@
     <ClInclude Include="include\MyProt\Transport\TlsChannel.hpp">
       <Filter>Header Files\include_MyProt_Transport</Filter>
     </ClInclude>
+    <ClInclude Include="include\MyProt\Transport\TlsContext.hpp">
+      <Filter>Header Files\include_MyProt_Transport</Filter>
+    </ClInclude>
+    <ClInclude Include="include\MyProt\Transport\StreamFraming.hpp">
+      <Filter>Header Files\include_MyProt_Transport</Filter>
+    </ClInclude>
     <ClInclude Include="include\MyProt\Transport\SerialChannel.hpp">
       <Filter>Header Files\include_MyProt_Transport</Filter>
     </ClInclude>
@@ -51,6 +57,9 @@
       <Filter>Source Files\src</Filter>
     </ClCompile>
     <ClCompile Include="src\TlsChannel.cpp">
+      <Filter>Source Files\src</Filter>
+    </ClCompile>
+    <ClCompile Include="src\TlsContext.cpp">
       <Filter>Source Files\src</Filter>
     </ClCompile>
     <ClCompile Include="src\SerialChannel.cpp">

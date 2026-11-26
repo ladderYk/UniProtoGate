@@ -192,10 +192,13 @@ const Rule kRules[] = {
       "Serial 设备 |Serial baudRate 必须 > 0|charTimeUs=0 时协议级 baudRate",
       "设备 ", "devices.{subject}.transport" },
     { "tls.ca_file", "protocol",
-      "TLS caFile 文件不存在",
+      "TLS caFile 文件不存在|pull.http.tls.caFile 文件不存在",
       "", "transport.tls.caFile" },
-    { "tls.not_implemented", "protocol",
-      "TLS 传输的运行期通道尚未实现",
+    { "tls.client_pair", "protocol",
+      "certFile 与 keyFile 必须同时为空或同时提供",
+      "", "transport.tls" },
+    { "tls.verify_server", "protocol",
+      "TLS verifyServer=true 且未提供 caFile|.tls.verifyServer=false",
       "", "transport.tls" },
 
     // ── 第二批: 操作 / 协议命名类 (规则1/6) ──

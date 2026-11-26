@@ -47,13 +47,24 @@ void ConfigValidator::validateTransport(const Core::TransportConfig& t,
         case Core::TransportType::Tcp:
             break;
         case Core::TransportType::Tls:
-            // 规则 2: Tls caFile 路径存在性仅 Warning
+            // 规则 2: 证书文件存在性仅 Warning (路径可能在目标机上才存在)
             if (!t.tls.caFile.empty() && !FileExists(t.tls.caFile)) {
                 r.addWarning("TLS caFile 文件不存在: " + t.tls.caFile + " (规则2)");
             }
-            // 能力前移提示: TLS 运行期通道尚未实现 (tls 暂缓决策), 加载即告警
-            r.addWarning("TLS 传输的运行期通道尚未实现, 设备将无法建立连接 "
-                         "(当前版本运行期支持 Tcp/Udp/Serial)");
+            if (!t.tls.certFile.empty() && !FileExists(t.tls.certFile)) {
+                r.addWarning("TLS certFile 文件不存在: " + t.tls.certFile + " (规则2)");
+            }
+            if (!t.tls.keyFile.empty() && !FileExists(t.tls.keyFile)) {
+                r.addWarning("TLS keyFile 文件不存在: " + t.tls.keyFile + " (规则2)");
+            }
+            // 双向认证: 证书与私钥必须成对出现, 否则握手必然失败
+            if (t.tls.certFile.empty() != t.tls.keyFile.empty()) {
+                r.addError("TLS certFile 与 keyFile 必须同时为空或同时提供 (双向认证)");
+            }
+            if (t.tls.verifyServer && t.tls.caFile.empty()) {
+                r.addWarning("TLS verifyServer=true 且未提供 caFile: 将使用系统默认信任库; "
+                             "内网自签证书请显式配置 caFile");
+            }
             break;
         case Core::TransportType::Serial:
             if (t.serial.baudRate == 0) r.addError("Serial baudRate 必须 > 0 (规则2)");
@@ -389,16 +400,36 @@ void ConfigValidator::validatePull(const Core::PullConfig& pull,
     const std::string hp = p + ".http";
     if (h.url.empty()) {
         r.addError(hp + ".url 不能为空");
-    } else if (h.url.compare(0, 7, "http://") != 0) {
-        r.addError(hp + ".url 必须以 http:// 开头 (v1 不支持 https / 其他 scheme)");
     } else {
-        const std::string rest = h.url.substr(7);
-        std::size_t hostEnd = rest.find_first_of("/?#");
-        const std::string authority = rest.substr(0, hostEnd);
-        if (authority.empty()) {
-            r.addError(hp + ".url 缺少 host");
-        } else if (authority.find(' ') != std::string::npos) {
-            r.addError(hp + ".url 的 host 含空白字符");
+        const bool isHttps = h.url.compare(0, 8, "https://") == 0;
+        const bool isHttp = !isHttps && h.url.compare(0, 7, "http://") == 0;
+        if (!isHttp && !isHttps) {
+            r.addError(hp + ".url 必须以 http:// 或 https:// 开头");
+        } else {
+            const std::string rest = h.url.substr(isHttps ? 8 : 7);
+            std::size_t hostEnd = rest.find_first_of("/?#");
+            const std::string authority = rest.substr(0, hostEnd);
+            if (authority.empty()) {
+                r.addError(hp + ".url 缺少 host");
+            } else if (authority.find(' ') != std::string::npos) {
+                r.addError(hp + ".url 的 host 含空白字符");
+            }
+            if (!isHttps && (!h.tls.caFile.empty() || !h.tls.certFile.empty()
+                             || !h.tls.keyFile.empty())) {
+                r.addWarning(hp + ".tls 仅在 https:// URL 下生效, 当前配置被忽略");
+            }
+            if (isHttps) {
+                if (h.tls.certFile.empty() != h.tls.keyFile.empty()) {
+                    r.addError(hp + ".tls.certFile 与 keyFile 必须同时为空或同时提供");
+                }
+                if (!h.tls.caFile.empty() && !FileExists(h.tls.caFile)) {
+                    r.addWarning(hp + ".tls.caFile 文件不存在: " + h.tls.caFile);
+                }
+                if (!h.tls.verifyServer) {
+                    r.addWarning(hp + ".tls.verifyServer=false: 不校验服务端证书, "
+                                 "仅建议用于隔离网段的调试");
+                }
+            }
         }
     }
 

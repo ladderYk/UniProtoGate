@@ -395,7 +395,8 @@ std::pair<int, std::string> HandleResponsePreviewApi(const Service::ConfigStore&
 // Body = one `pull.http` block plus an optional declared-tag list:
 //   { "url": "http://...", "method": "GET", "headers": {...}, "body": "...",
 //     "timeoutMs": 3000, "tagField": "tag", "valueField": "value", "tsField": "ts",
-//     "arrayOfItems": true, "declaredTags": ["METER-01.Temp"] }
+//     "arrayOfItems": true, "declaredTags": ["METER-01.Temp"],
+//     "tls": { "caFile": "...", "verifyServer": true } }   // 仅 https:// (ADR-0024)
 // Performs exactly one request through the same client + request builder as the pull
 // loop, then maps the payload with PayloadMapper. Read-only: no disk write, no reload,
 // no effect on the running binding. HTTP 200 means the preview was handled; `ok` is
@@ -478,6 +479,29 @@ std::pair<int, std::string> HandlePullPreviewApi(const Service::ConfigStore& sto
             return ErrorResponse(400, "arrayOfItems 须为布尔值");
         }
         cfg.arrayOfItems = body.at("arrayOfItems").get<bool>();
+    }
+    // TLS 客户端字段 (ADR-0024); 仅 url 为 https:// 时 Probe 会使用。
+    if (body.count("tls")) {
+        const nlohmann::json& tls = body.at("tls");
+        if (!tls.is_object()) return ErrorResponse(400, "tls 须为对象");
+        if (tls.count("caFile")) {
+            if (!tls.at("caFile").is_string()) return ErrorResponse(400, "tls.caFile 须为字符串");
+            cfg.tls.caFile = tls.at("caFile").get<std::string>();
+        }
+        if (tls.count("certFile")) {
+            if (!tls.at("certFile").is_string()) return ErrorResponse(400, "tls.certFile 须为字符串");
+            cfg.tls.certFile = tls.at("certFile").get<std::string>();
+        }
+        if (tls.count("keyFile")) {
+            if (!tls.at("keyFile").is_string()) return ErrorResponse(400, "tls.keyFile 须为字符串");
+            cfg.tls.keyFile = tls.at("keyFile").get<std::string>();
+        }
+        if (tls.count("verifyServer")) {
+            if (!tls.at("verifyServer").is_boolean()) {
+                return ErrorResponse(400, "tls.verifyServer 须为布尔值");
+            }
+            cfg.tls.verifyServer = tls.at("verifyServer").get<bool>();
+        }
     }
 
     std::vector<std::string> declaredTags;

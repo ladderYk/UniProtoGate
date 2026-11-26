@@ -148,6 +148,7 @@
     <ClCompile Include="..\MiniTestMain.cpp" />
     <ClCompile Include="FrameParserTests.cpp" />
     <ClCompile Include="TcpChannelTests.cpp" />
+    <ClCompile Include="TlsChannelTests.cpp" />
     <ClCompile Include="UdpChannelTests.cpp" />
     <ClCompile Include="StreamFrameSpecTests.cpp" />
   </ItemGroup>
@@ -158,6 +159,7 @@
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
   </ItemGroup>
+  <Import Project="$(SolutionDir)MyProt.OpenSSL.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

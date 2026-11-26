@@ -1385,8 +1385,9 @@ int RunE2E() {
                   && VrHas::Error(res.value(), "规则12"));
         }
 
-        // 11-17/18: 南向 HTTP 拉取 (ADR-0023) — device.pull + source=pull 的
-        //   配置层契约: 合法形态零错误; https / header 注入 / 缺 pull 块均被拒.
+        // 11-17/18: 南向 HTTP 拉取 (ADR-0023/0024) — device.pull + source=pull 的
+        //   配置层契约: http/https 合法形态零错误; 非法 scheme / header 注入 /
+        //   缺 pull 块均被拒.
         {
             const char* kPullOk =
                 "{\"schemaVersion\":2,"
@@ -1403,12 +1404,21 @@ int RunE2E() {
             Check("11-17: device.pull + source=pull 合法",
                   res.has_value() && res.value().errors.empty());
 
+            // ADR-0024: https 由 pull.http.tls 配置 TLS, 配置层不再拒绝
+            const std::string httpsUrl = Patch(kPullOk, "http://127.0.0.1:8080",
+                                                     "https://127.0.0.1:8080");
+            auto resUrl = ConfigValidator::validateConfigRootJson(httpsUrl, protos, 2);
+            if (!resUrl.has_value() || !resUrl.value().errors.empty()) DumpVr("11-18a", resUrl);
+            Check("11-18a: https url 合法",
+                  resUrl.has_value() && resUrl.value().errors.empty());
+
+            // 非法 scheme 仍须拒绝
             const std::string badUrl = Patch(kPullOk, "http://127.0.0.1:8080",
-                                                  "https://127.0.0.1:8080");
-            auto resUrl = ConfigValidator::validateConfigRootJson(badUrl, protos, 2);
-            Check("11-18a: https url 被拒",
-                  resUrl.has_value()
-                  && VrHas::Error(resUrl.value(), "必须以 http:// 开头"));
+                                                   "ftp://127.0.0.1:8080");
+            auto resBadUrl = ConfigValidator::validateConfigRootJson(badUrl, protos, 2);
+            Check("11-18a2: 非 http(s) url 被拒",
+                  resBadUrl.has_value()
+                  && VrHas::Error(resBadUrl.value(), "必须以 http:// 或 https:// 开头"));
 
             // JSON 转义 \r\n -> 实际 CR/LF, 模拟头注入
             const std::string badHeader = Patch(kPullOk, "\"intervalMs\":1000",
@@ -1531,16 +1541,19 @@ int RunE2E() {
                   && VrHas::Error(res.value(), "规则14"));
         }
 
-        // 8k: TLS 未实现 → 加载期能力告警 (P2-5)
+        // 8k: TLS 传输已实装 (ADR-0024) → 加载期合法, 不再有"尚未实现"告警;
+        //   未配置 caFile 时仅提示走系统默认信任库.
         {
             const std::string protoTls = Patch(kValidProto,
                                                "\"type\":\"Tcp\"",
                                                "\"type\":\"Tls\"");
             auto res = ConfigValidator::validateProtocolJson(protoTls, 2);
-            Check("11-13: TLS 传输加载期警告且不阻断",
-                  res.has_value() && res.value().errors.empty()
-                  && VrHas::Warn(res.value(), "TLS")
-                  && VrHas::Warn(res.value(), "尚未实现"));
+            Check("11-13: TLS 传输加载期合法",
+                  res.has_value() && res.value().errors.empty());
+            Check("11-13a: TLS 不再告警尚未实现",
+                  res.has_value() && !VrHas::Warn(res.value(), "尚未实现"));
+            Check("11-13b: 未配 caFile 提示系统默认信任库",
+                  res.has_value() && VrHas::Warn(res.value(), "系统默认信任库"));
         }
 
         // 8l: validCondition 语法错误 → 加载期拒绝 (v1.28 方案 A)

@@ -35,6 +35,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # ADR-0024: without OpenSSL the TLS tests compile to the stub case only.
+      - name: Install OpenSSL development headers
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+
       - name: Configure
         run: cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
 
@@ -53,6 +57,11 @@ jobs:
 
       - name: Set up MSBuild
         uses: microsoft/setup-msbuild@v2
+
+      # ADR-0024: MyProt.OpenSSL.props probes C:\Program Files\OpenSSL-Win64.
+      # The choco package installs the VC import libraries (lib\VC\x64\MD\libssl.lib).
+      - name: Install OpenSSL (TLS tests)
+        run: choco install openssl --no-progress -y
 
       - name: Build (Release x64)
         run: msbuild MyProt.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /m /v:m

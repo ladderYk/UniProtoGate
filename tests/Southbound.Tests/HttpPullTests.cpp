@@ -7,6 +7,7 @@
 #include "MyProt/Polling/LatestValueStore.hpp"
 #include "MyProt/Core/Metrics.hpp"
 #include "MiniTest.hpp"
+#include "TlsTestCerts.hpp"
 
 #include <asio.hpp>
 
@@ -14,12 +15,17 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(MYPROT_HAS_OPENSSL)
+#include <asio/ssl.hpp>
+#endif
 
 namespace {
 
@@ -209,6 +215,195 @@ HttpPullConfig MakePullConfig(unsigned short port) {
     return cfg;
 }
 
+#if defined(MYPROT_HAS_OPENSSL)
+
+bool WriteHttpsPem(const std::string& path, const char* pem) {
+    std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out << pem;
+    return out.good();
+}
+
+/// HTTP pull 用的 HTTPS 服务端: 独立线程同步服务, 每连接握手后回一个固定 JSON。
+/// Probe 是阻塞调用, 因此不能像 FakeHttpServer 那样与客户端共用一个 io_context。
+class FakeHttpsServer {
+public:
+    FakeHttpsServer()
+        : _ctx(asio::ssl::context::tls_server),
+          _acceptor(_io, asio::ip::tcp::endpoint(asio::ip::tcp::v4(), 0)),
+          _stopping(false), _hits(0), _connections(0),
+          _status(200), _keepAlive(false), _chunked(false), _truncateBody(false),
+          _body("[{\"tag\":\"A\",\"value\":1}]")
+    {
+        _certPath = "myprot_https_pull_test_cert.pem";
+        _keyPath = "myprot_https_pull_test_key.pem";
+    }
+
+    ~FakeHttpsServer() {
+        Stop();
+        std::remove(_certPath.c_str());
+        std::remove(_keyPath.c_str());
+    }
+
+    /// 写证书/私钥并把 acceptor 置为非阻塞, 便于 Stop() 唤醒.
+    /// certPem/keyPem 为空时用主 fixture (SAN 含 IP:127.0.0.1).
+    bool Start(const char* certPem = 0, const char* keyPem = 0) {
+        if (!WriteHttpsPem(_certPath, certPem ? certPem : MyProt::TestTls::CertPem())
+                || !WriteHttpsPem(_keyPath, keyPem ? keyPem : MyProt::TestTls::KeyPem())) {
+            return false;
+        }
+        asio::error_code ec;
+        _ctx.set_options(asio::ssl::context::default_workarounds
+                             | asio::ssl::context::no_sslv2
+                             | asio::ssl::context::no_sslv3
+                             | asio::ssl::context::no_tlsv1
+                             | asio::ssl::context::no_tlsv1_1,
+                         ec);
+        if (ec) return false;
+        _ctx.use_certificate_chain_file(_certPath, ec);
+        if (ec) return false;
+        _ctx.use_private_key_file(_keyPath, asio::ssl::context::pem, ec);
+        if (ec) return false;
+
+        _acceptor.non_blocking(true, ec);
+        if (ec) return false;
+        _thread = std::thread([this]() { Serve(); });
+        return true;
+    }
+
+    void Stop() {
+        _stopping.store(true);
+        asio::error_code ec;
+        _acceptor.close(ec);
+        if (_thread.joinable()) _thread.join();
+    }
+
+    unsigned short Port() const { return _acceptor.local_endpoint().port(); }
+    const std::string& CertPath() const { return _certPath; }
+    int Hits() const { return _hits.load(); }
+    int Connections() const { return _connections.load(); }
+
+    /// keep-alive=true 时同一连接连续服务多轮 (不返回 Connection: close)。
+    void SetKeepAlive(bool on) { _keepAlive.store(on); }
+    /// chunked=true 时用 Transfer-Encoding: chunked 分两块发送 body。
+    void SetChunked(bool on) { _chunked.store(on); }
+    /// truncateBody=true 时 Content-Length 大于实际 body 并直接断链
+    /// (不发 close_notify), 用于验证 stream_truncated 错误路径。
+    void SetTruncateBody(bool on) { _truncateBody.store(on); }
+
+    std::string LastRequest() const {
+        std::lock_guard<std::mutex> lock(_reqMtx);
+        return _lastRequest;
+    }
+
+private:
+    void Serve() {
+        while (!_stopping.load()) {
+            asio::ip::tcp::socket sock(_io);
+            asio::error_code ec;
+            _acceptor.accept(sock, ec);
+            if (ec == asio::error::would_block || ec == asio::error::try_again) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            if (ec) return;
+            asio::error_code bec;
+            sock.non_blocking(false, bec);
+            _connections.fetch_add(1);
+            ServeConnection(sock);
+        }
+    }
+
+    static void AppendChunk(std::ostringstream& os, const std::string& part) {
+        os << std::hex << part.size() << "\r\n" << part << "\r\n";
+    }
+
+    void ServeConnection(asio::ip::tcp::socket& sock) {
+        asio::ssl::stream<asio::ip::tcp::socket&> tls(sock, _ctx);
+        asio::error_code ec;
+        tls.handshake(asio::ssl::stream_base::server, ec);
+        if (ec) return;                        // 客户端未完成握手 (或主动放弃)
+
+        asio::streambuf request;
+        while (!_stopping.load()) {
+            asio::read_until(tls, request, "\r\n\r\n", ec);
+            if (ec) return;                    // 对端关闭 / 服务端停止
+            {
+                std::lock_guard<std::mutex> lock(_reqMtx);
+                _lastRequest.assign(asio::buffers_begin(request.data()),
+                                    asio::buffers_end(request.data()));
+            }
+            request.consume(request.size());
+
+            const std::string body = _body;
+            std::ostringstream resp;
+            resp << "HTTP/1.1 " << _status.load() << " X\r\n"
+                 << "Content-Type: application/json\r\n";
+            if (_chunked.load()) {
+                resp << "Transfer-Encoding: chunked\r\n";
+                if (!_keepAlive.load()) resp << "Connection: close\r\n";
+                resp << "\r\n";
+                const std::size_t first = body.size() / 2;
+                AppendChunk(resp, body.substr(0, first));
+                AppendChunk(resp, body.substr(first));
+                resp << "0\r\n\r\n";
+            } else {
+                // 截断模式故意声明更长的 Content-Length, 让客户端等不满.
+                const std::size_t declared = _truncateBody.load()
+                    ? body.size() + 16 : body.size();
+                resp << "Content-Length: " << declared << "\r\n";
+                if (!_keepAlive.load()) resp << "Connection: close\r\n";
+                resp << "\r\n" << body;
+            }
+            const std::string text = resp.str();
+            asio::write(tls, asio::buffer(text), ec);
+            _hits.fetch_add(1);
+            if (ec) return;
+
+            if (_truncateBody.load()) {
+                // 不发 close_notify 直接断链 -> 客户端应得到 stream_truncated.
+                asio::error_code ignored;
+                sock.close(ignored);
+                return;
+            }
+            if (!_keepAlive.load()) {
+                // 优雅关闭: 发 close_notify 让客户端读到干净的流结束.
+                asio::error_code ignored;
+                tls.shutdown(ignored);
+                return;
+            }
+        }
+    }
+
+    asio::io_context _io;
+    asio::ssl::context _ctx;
+    asio::ip::tcp::acceptor _acceptor;
+    std::thread _thread;
+    std::atomic<bool> _stopping;
+    std::atomic<int> _hits;
+    std::atomic<int> _connections;
+    std::atomic<int> _status;
+    std::atomic<bool> _keepAlive;
+    std::atomic<bool> _chunked;
+    std::atomic<bool> _truncateBody;
+    std::string _body;
+    std::string _certPath;
+    std::string _keyPath;
+    mutable std::mutex _reqMtx;
+    std::string _lastRequest;
+};
+
+/// HTTPS 版配置: 主机名由调用方决定 (localhost 走主机名校验, IP 走链校验).
+HttpPullConfig MakeHttpsConfig(unsigned short port, const std::string& host) {
+    HttpPullConfig cfg = MakePullConfig(port);
+    std::ostringstream url;
+    url << "https://" << host << ":" << port << "/api/values";
+    cfg.url = url.str();
+    return cfg;
+}
+
+#endif // MYPROT_HAS_OPENSSL
+
 } // namespace
 
 TEST(HttpPullTest, ParseUrlAcceptsPlainHttp) {
@@ -232,11 +427,28 @@ TEST(HttpPullTest, ParseUrlAcceptsPlainHttp) {
     EXPECT_EQ(path, std::string("/x?a=1"));
 }
 
+TEST(HttpPullTest, ParseUrlAcceptsHttpsWithDefaultPort) {
+    std::string host, path, err;
+    uint16_t port = 0;
+    bool tls = false;
+
+    EXPECT_TRUE(HttpPuller::ParseUrl("https://api.example.com/v1/tags",
+                                     host, port, path, tls, err));
+    EXPECT_TRUE(tls);
+    EXPECT_EQ(host, std::string("api.example.com"));
+    EXPECT_EQ(static_cast<int>(port), 443);
+    EXPECT_EQ(path, std::string("/v1/tags"));
+
+    EXPECT_TRUE(HttpPuller::ParseUrl("http://api.example.com/v1/tags",
+                                     host, port, path, tls, err));
+    EXPECT_FALSE(tls);
+    EXPECT_EQ(static_cast<int>(port), 80);
+}
+
 TEST(HttpPullTest, ParseUrlRejectsUnsupportedForms) {
     std::string host, path, err;
     uint16_t port = 0;
 
-    EXPECT_FALSE(HttpPuller::ParseUrl("https://127.0.0.1/x", host, port, path, err));
     EXPECT_FALSE(HttpPuller::ParseUrl("ftp://127.0.0.1/x", host, port, path, err));
     EXPECT_FALSE(HttpPuller::ParseUrl("http://", host, port, path, err));
     EXPECT_FALSE(HttpPuller::ParseUrl("http://user:pw@host/x", host, port, path, err));
@@ -1007,7 +1219,7 @@ TEST(HttpPullTest, ProbeReportsUnreachableEndpoint) {
 
 TEST(HttpPullTest, ProbeRejectsInvalidUrl) {
     HttpPullConfig cfg;
-    cfg.url = "https://127.0.0.1/x";          // v1 不支持 TLS
+    cfg.url = "ftp://127.0.0.1/x";            // 仅支持 http/https
 
     const HttpPuller::ProbeResult r = HttpPuller::Probe(cfg);
     EXPECT_FALSE(r.ok);
@@ -1015,3 +1227,155 @@ TEST(HttpPullTest, ProbeRejectsInvalidUrl) {
     EXPECT_FALSE(r.error.empty());
     EXPECT_TRUE(r.body.empty());
 }
+
+#if defined(MYPROT_HAS_OPENSSL)
+
+// 自签证书 + caFile 固定为该证书: 主机名与 SAN (DNS:localhost) 匹配, 应成功.
+TEST(HttpPullTest, HttpsProbeSucceedsWithCaFile) {
+    FakeHttpsServer server;
+    ASSERT_TRUE(server.Start());
+
+    HttpPullConfig cfg = MakeHttpsConfig(server.Port(), "localhost");
+    cfg.tls.verifyServer = true;
+    cfg.tls.caFile = server.CertPath();
+
+    const HttpPuller::ProbeResult r = HttpPuller::Probe(cfg);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.status, 200);
+    EXPECT_TRUE(r.body.find("\"tag\":\"A\"") != std::string::npos);
+    EXPECT_EQ(server.Hits(), 1);
+    server.Stop();
+}
+
+// verifyServer=false: 跳过链/主机名校验, 用 IP 直连也应成功 (隔离网段调试场景).
+TEST(HttpPullTest, HttpsProbeSucceedsWithoutVerification) {
+    FakeHttpsServer server;
+    ASSERT_TRUE(server.Start());
+
+    HttpPullConfig cfg = MakeHttpsConfig(server.Port(), "127.0.0.1");
+    cfg.tls.verifyServer = false;
+
+    const HttpPuller::ProbeResult r = HttpPuller::Probe(cfg);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.status, 200);
+    server.Stop();
+}
+
+// https + IP 主机: 证书 SAN 中的 IP 必须参与身份校验 (X509_check_ip_asc).
+TEST(HttpPullTest, HttpsProbeVerifiesIpAddressInCertificate) {
+    FakeHttpsServer server;
+    ASSERT_TRUE(server.Start());
+
+    HttpPullConfig cfg = MakeHttpsConfig(server.Port(), "127.0.0.1");
+    cfg.tls.verifyServer = true;
+    cfg.tls.caFile = server.CertPath();
+
+    const HttpPuller::ProbeResult r = HttpPuller::Probe(cfg);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.status, 200);
+    server.Stop();
+}
+
+// 链可信但证书 SAN 不含目标 IP -> IP 身份校验必须拒绝 (回归保护).
+TEST(HttpPullTest, HttpsProbeRejectsCertificateForDifferentIp) {
+    FakeHttpsServer server;
+    ASSERT_TRUE(server.Start(MyProt::TestTls::NoIpCertPem(),
+                             MyProt::TestTls::NoIpKeyPem()));
+
+    HttpPullConfig cfg = MakeHttpsConfig(server.Port(), "127.0.0.1");
+    cfg.tls.verifyServer = true;
+    cfg.tls.caFile = server.CertPath();      // 链校验会通过, 身份校验必须拦住
+
+    const HttpPuller::ProbeResult r = HttpPuller::Probe(cfg);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.status, 0);
+    EXPECT_TRUE(r.error.find("TLS") != std::string::npos);
+    server.Stop();
+}
+
+// https 拉取循环 + keep-alive: 多轮应只建一条 TLS 连接, 不得每轮重握手。
+TEST(HttpPullTest, HttpsPullReusesConnectionWhenServerAllowsKeepAlive) {
+    FakeHttpsServer server;
+    server.SetKeepAlive(true);
+    ASSERT_TRUE(server.Start());
+
+    asio::io_context io;
+    asio::executor_work_guard<asio::io_context::executor_type> work =
+        asio::make_work_guard(io);
+    HttpPullConfig cfg = MakeHttpsConfig(server.Port(), "localhost");
+    cfg.tls.verifyServer = true;
+    cfg.tls.caFile = server.CertPath();
+    cfg.intervalMs = 30;
+    cfg.keepAlive = true;
+    std::shared_ptr<HttpPuller> puller =
+        std::make_shared<HttpPuller>(io, "D-HKA", cfg);
+
+    std::atomic<int> frames(0);
+    std::atomic<int> errors(0);
+    puller->Start([&frames](const InboundFrame&) { frames.fetch_add(1); },
+                  [&errors](const std::string&) { errors.fetch_add(1); });
+    std::thread ioThread([&io]() { io.run(); });
+
+    EXPECT_TRUE(WaitFor([&server]() { return server.Hits() >= 4; }, 5000));
+    EXPECT_TRUE(frames.load() >= 3);
+    EXPECT_EQ(errors.load(), 0);
+    EXPECT_EQ(server.Connections(), 1);
+
+    puller->Stop();
+    work.reset();
+    io.stop();
+    if (ioThread.joinable()) ioThread.join();
+    server.Stop();
+}
+
+// chunked over TLS: 同一解码状态机在 TLS 流上必须得到原始 body.
+TEST(HttpPullTest, HttpsProbeDecodesChunkedResponse) {
+    FakeHttpsServer server;
+    server.SetChunked(true);
+    ASSERT_TRUE(server.Start());
+
+    HttpPullConfig cfg = MakeHttpsConfig(server.Port(), "localhost");
+    cfg.tls.verifyServer = true;
+    cfg.tls.caFile = server.CertPath();
+
+    const HttpPuller::ProbeResult r = HttpPuller::Probe(cfg);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.status, 200);
+    EXPECT_TRUE(r.body.find("\"tag\":\"A\"") != std::string::npos);
+    EXPECT_EQ(server.Hits(), 1);
+    server.Stop();
+}
+
+// Content-Length 未满足即断链 (无 close_notify) -> 必须报错, 不得当正常 body。
+TEST(HttpPullTest, HttpsProbeReportsTruncatedBody) {
+    FakeHttpsServer server;
+    server.SetTruncateBody(true);
+    ASSERT_TRUE(server.Start());
+
+    HttpPullConfig cfg = MakeHttpsConfig(server.Port(), "localhost");
+    cfg.tls.verifyServer = true;
+    cfg.tls.caFile = server.CertPath();
+
+    const HttpPuller::ProbeResult r = HttpPuller::Probe(cfg);
+    EXPECT_FALSE(r.ok);
+    EXPECT_FALSE(r.error.empty());
+    server.Stop();
+}
+
+// 默认信任库不包含该自签证书: 即使主机名匹配, 握手也必须失败.
+TEST(HttpPullTest, HttpsProbeRejectsUntrustedCertificate) {
+    FakeHttpsServer server;
+    ASSERT_TRUE(server.Start());
+
+    HttpPullConfig cfg = MakeHttpsConfig(server.Port(), "localhost");
+    cfg.tls.verifyServer = true;              // caFile 留空 -> 系统默认信任库
+
+    const HttpPuller::ProbeResult r = HttpPuller::Probe(cfg);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.status, 0);
+    EXPECT_TRUE(r.body.empty());
+    EXPECT_TRUE(r.error.find("TLS") != std::string::npos);
+    server.Stop();
+}
+
+#endif // MYPROT_HAS_OPENSSL

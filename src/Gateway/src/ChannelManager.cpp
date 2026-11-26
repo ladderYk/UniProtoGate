@@ -387,7 +387,14 @@ std::string ChannelManager::ComputeEndpointKey(
     case Core::TransportType::Tcp:
         return "tcp:" + conn.host + ":" + std::to_string(conn.port);
     case Core::TransportType::Tls:
-        return "tls:" + conn.host + ":" + std::to_string(conn.port);
+        // TLS 策略也是连接身份的一部分: 同一 host:port 上 verifyServer 或
+        // 证书/CA 不同的两个设备不得复用同一条已握手通道 (弱策略会静默覆盖
+        // 强策略), 热重载改这些字段时也必须触发重建。
+        return "tls:" + conn.host + ":" + std::to_string(conn.port)
+             + "|v" + (transport.tls.verifyServer ? "1" : "0")
+             + "|ca=" + transport.tls.caFile
+             + "|crt=" + transport.tls.certFile
+             + "|key=" + transport.tls.keyFile;
     case Core::TransportType::Serial:
         return "serial:" + transport.serial.portName;
     case Core::TransportType::Udp:

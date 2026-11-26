@@ -486,7 +486,7 @@ struct IngestConfig {
 /// HTTP pull config (ADR-0023): the gateway is the HTTP client and polls a REST endpoint.
 /// One request per round; the next round starts intervalMs after the previous one finished.
 struct HttpPullConfig {
-    std::string url;               // http://host[:port][/path]; https is not supported in v1
+    std::string url;               // http://host[:port][/path] or https://... (TLS, ADR-0024)
     std::string method;            // "GET" | "POST"
     int intervalMs;                // pause between rounds (>= 100)
     int timeoutMs;                 // per-round total timeout (connect + request + response)
@@ -500,6 +500,7 @@ struct HttpPullConfig {
     int backoffBaseMs;             // consecutive-failure backoff base; 0 = always use intervalMs
     int backoffMaxMs;              // backoff cap
     bool keepAlive;                // reuse the TCP connection across rounds (HTTP/1.1 keep-alive)
+    TlsTransportConfig tls;        // client TLS settings; only consulted when url starts with https://
 
     HttpPullConfig()
         : method("GET"), intervalMs(1000), timeoutMs(3000)

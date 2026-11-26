@@ -3,8 +3,8 @@
 // 注意: 工程定义 ASIO_NO_DEPRECATED, 仅用新版 API (async_resolve(host,port) / asio::post)
 
 #include "MyProt/Transport/TcpChannel.hpp"
-#include "MyProt/Transport/LengthFieldFrameParser.hpp"
 #include "MyProt/Transport/SocketKeepAlive.hpp"
+#include "MyProt/Transport/StreamFraming.hpp"
 #include "MyProt/Core/Log.hpp"
 #include <asio/connect.hpp>
 #include <asio/post.hpp>
@@ -14,46 +14,6 @@
 #include <utility>
 
 namespace MyProt { namespace Transport {
-
-namespace {
-
-/// 判断收流缓冲是否已构成完整帧 (按成帧配置; LengthField 语义与 v1 对齐:
-/// lengthIncludesHeader=true → total = len + adjustment
-/// lengthIncludesHeader=false → total = headerLength + len + adjustment)
-bool FrameComplete(const Core::Bytes& b, const Core::FramingConfig& f) {
-    switch (f.type) {
-    case Core::FramingType::Fixed:
-        return b.size() >= static_cast<size_t>(f.fixed.fixedLength);
-
-    case Core::FramingType::LengthField: {
-        // 与仿真/入站共用同一份长度域语义（定长 / varint, ADR-0021）。
-        const LengthFieldFrameParser::FrameLayout layout =
-            LengthFieldFrameParser::Measure(f.lengthField, b.data(), b.size());
-        // 规格非法时交由上层解析阶段报错（不在此处死等）
-        return !layout.needMore;
-    }
-
-    case Core::FramingType::Silence:
-        // TCP 面向字节流, 无字符间隙概念: 退化为"首个数据块即完整响应"
-        // (请求-应答模式下设备一次性回包)
-        return true;
-
-    case Core::FramingType::Message:
-        return true;   // CAN 预留 (ADR-0002), TCP 不应到达
-    }
-    return true;
-}
-
-/// 取当前成帧分支的帧长上限 (防恶意/异常超长帧)
-size_t MaxFrameSizeOf(const Core::FramingConfig& f) {
-    switch (f.type) {
-    case Core::FramingType::Fixed:       return static_cast<size_t>(f.fixed.fixedLength);
-    case Core::FramingType::Silence:     return static_cast<size_t>(f.silence.maxFrameSize);
-    default:                             return static_cast<size_t>(f.lengthField.maxFrameSize);
-    }
-}
-
-} // namespace
 
 TcpChannel::TcpChannel(asio::io_context& io, const std::string& channelId)
     : _io(io)
@@ -187,7 +147,7 @@ void TcpChannel::SendReceive(const Bytes& request,
     if (!op->framing) {
         op->framing = std::make_shared<const Core::FramingConfig>();  // 默认 LengthField
     }
-    op->maxFrameSize = MaxFrameSizeOf(*op->framing);
+    op->maxFrameSize = StreamMaxFrameSize(*op->framing);
 
     // 收流看门狗: 到期判 Timeout 并关闭套接字
     op->watchdog = std::make_shared<asio::steady_timer>(_io);
@@ -302,7 +262,7 @@ void TcpChannel::ReadChunk(const std::shared_ptr<RxOp>& op) {
                 op->handler(Core::Unexpected(Core::Error::Code::ParseError, "frame exceeds maxFrameSize"));
                 return;
             }
-            if (FrameComplete(op->buffer, *op->framing)) {
+            if (StreamFrameComplete(op->buffer, *op->framing)) {
                 op->done = true;
                 op->watchdog->cancel();
                 op->handler(Core::Expected<Core::Bytes>(std::move(op->buffer)));

@@ -242,8 +242,11 @@ TEST(ValidationIssueTest, TlsCaFileWarnsButNotBlocks) {
     EXPECT_EQ(i.severity, "warning");
     EXPECT_EQ(i.field, "transport.tls.caFile");
 
-    const ValidationIssue j = One("[WARN] TLS 传输的运行期通道尚未实现, 设备将无法建立连接 (tls 暂缓决策)");
-    EXPECT_EQ(j.ruleId, "tls.not_implemented");
+    const ValidationIssue j = One("TLS certFile 与 keyFile 必须同时为空或同时提供 (双向认证)");
+    EXPECT_EQ(j.ruleId, "tls.client_pair");
+
+    const ValidationIssue k = One("[WARN] TLS verifyServer=true 且未提供 caFile: 将使用系统默认信任库");
+    EXPECT_EQ(k.ruleId, "tls.verify_server");
 }
 
 // ── 操作与协议命名 ──
