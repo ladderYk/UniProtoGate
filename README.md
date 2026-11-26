@@ -54,12 +54,41 @@ MyProt-master/
 2. Run `build\Debug\x64\bin\MyProt.App.exe`
    - No arguments = start the gateway with the default `configs/` directory (Web API on port 8080)
    - `--config <dir>` selects a config directory; `--port N` sets the Web API port
+   - `--version` prints the release string, compiler and TLS capability; `--help` lists every mode
 3. Run end-to-end tests: execute `MyProt.E2E.exe` from the same directory
 4. One-shot regression gate (Release x64 build + 6 unit test suites + E2E; any failure exits non-zero — see [ADR-0013](docs/adr/0013-infrastructure-admission.md)):
    ```bat
    powershell -ExecutionPolicy Bypass -File scripts\ci.ps1
    ```
 5. Continuous integration: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs three lanes on every push/PR — Linux (CMake + GCC: 6 unit suites + E2E), Windows (MSBuild with `PlatformToolset=v143` + `scripts\ci.ps1`), and WebUI (Vitest + Vite build). The local gate above still covers the WebUI smoke, which needs Edge.
+
+### Windows Release Package
+
+```powershell
+# Release x64 + 6 unit suites + E2E, then stage and zip
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
+
+# reuse an existing build and skip the regression (fast iteration on the zip layout)
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -SkipBuild -SkipTests
+```
+
+The script reads the version from `src/Core/include/MyProt/Core/Version.hpp` — the single
+source of truth shared with CMake, so the binary, `--version`, `/health` and the archive
+name never drift. It stages `bin\`, `configs\`, `webui\dist\`, `README.md` and `LICENSE`
+into `dist\MyProt-<version>-Windows-<platform>\`, smoke-tests the staged
+exe with `--version`, then writes the zip and its SHA-256:
+
+- `dist\MyProt-<version>-Windows-x64\` — runnable layout (start from this folder)
+- `dist\MyProt-<version>-Windows-x64.zip` + `.sha256`
+
+The packaged binary starts from any directory: a relative `--config` is looked up in the
+current directory, the executable directory, then its parent. `GET /health` reports the
+same `version` plus the build's `tls` capability. The script never commits, tags or pushes.
+
+Target machines need the **Visual C++ 2015-2022 Redistributable** (x64 or x86) because the
+v140 Release build links the CRT dynamically (`/MD`); a machine with VS2015 already has it.
+The script prints a note when `msvcp140.dll` / `vcruntime140.dll` are not shipped alongside
+the exe.
 
 ### Linux
 
@@ -167,6 +196,12 @@ cmake --build build -j
 cmake --install build --prefix dist
 ```
 
+Southbound TLS ([ADR-0024](docs/adr/0024-southbound-tls.md)) needs OpenSSL development
+headers (`libssl-dev` on Linux, OpenSSL-Win64 or a vendored `third_party/openssl` on
+Windows). When they are missing, `TlsChannel` and `https://` pull compile to a
+`NotImplemented` stub and every other feature still builds; pass
+`-DMYPROT_WITH_TLS=OFF` to skip the probe explicitly.
+
 Platform differences are isolated in two places: `src/Core/include/MyProt/Core/Platform.hpp`
 (environment variables, console code page, file/directory operations) and
 `src/App/CrashDiagnostics.cpp` (SEH + dbghelp on Windows, POSIX signals + `backtrace` on Linux).
@@ -194,7 +229,7 @@ MyProt.App.exe --config configs_write_test
 | **Concurrency control** | Per-device connection pool + session circuit breaker (Closed/Open/HalfOpen), timeout-retry time budget |
 | **Northbound** | MQTT 3.1.1 publication of the live snapshot (codec / session / client, QoS0/1, keep-alive and reconnect) |
 | **Southbound ingest** | Device-initiated push over MQTT subscription or TCP listen (`device.ingest`, `source=push`), with JSON payload → tag mapping |
-| **Southbound pull** | The gateway polls a device REST API (`device.pull`, `source=pull`): GET/POST, chunked, keep-alive reuse, exponential backoff, pull metrics and lifecycle; one-click trial pull in the WebUI |
+| **Southbound pull** | The gateway polls a device REST API (`device.pull`, `source=pull`): GET/POST over HTTP or HTTPS (TLS 1.2+, optional mTLS), chunked, keep-alive reuse, exponential backoff, pull metrics and lifecycle; one-click trial pull in the WebUI |
 | **Management plane** | REST API with config hot-reload, structured validate / trial-render / trial-pull endpoints, metrics, token auth |
 
 Single source of truth for the config schema: [docs/en/Config_Schema.md](docs/en/Config_Schema.md).
