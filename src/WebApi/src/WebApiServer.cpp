@@ -21,7 +21,8 @@ namespace MyProt { namespace WebApi {
 
 namespace {
 
-const char* kTokenEnvVar = "MYPROT_API_TOKEN";
+const char* kTokenEnvVar = "UNIPROTOGATE_API_TOKEN";
+const char* kLegacyTokenEnvVar = "MYPROT_API_TOKEN";   // 兼容完整版部署
 const char* kDefaultPort = "8080";
 const size_t kMaxBodySize = 1u * 1024u * 1024u;      // 请求体上限 1MB
 const size_t kMaxHeaderSize = 16u * 1024u;           // 请求头上限 16KB (含请求行)
@@ -155,6 +156,13 @@ std::string ReadEnvValue(const char* name) {
     return Core::Platform::GetEnv(name);
 }
 
+/// 管理面 token: 优先新品牌变量, 回退旧变量 (升级无需改部署脚本)
+std::string ReadTokenEnv() {
+    std::string token = ReadEnvValue(kTokenEnvVar);
+    if (token.empty()) token = ReadEnvValue(kLegacyTokenEnvVar);
+    return token;
+}
+
 /// 从 "/path?key=v&..." 提取 query 参数值 (含 %XX 解码; 未找到返回空串)
 std::string QueryParamValue(const std::string& path, const char* key) {
     return QueryParam(path, std::string(key));
@@ -165,14 +173,15 @@ std::string QueryParamValue(const std::string& path, const char* key) {
 // ────────── 生命周期 ──────────
 
 WebApiServer::WebApiServer(const Core::WebApiConfig& config, Service::ConfigStore& store)
-    : _config(config), _tlsBuilt(false), _store(store)
-    , _token(ReadEnvValue(kTokenEnvVar)), _auth(_token)
+    : _config(config), _tlsBuilt(false), _protocolsReadOnly(false)
+    , _variablesOnly(false), _store(store)
+    , _token(ReadTokenEnv()), _auth(_token)
     , _limiter(config.rateLimitRps, config.rateLimitBurst)
     , _io(), _acceptor(_io), _running(false)
     , _streamIntervalMs(3000), _eventIntervalMs(3000) {
     // Fail-Fast: 生产模式要求显式配置 token (ADR-0008 §3)
     if (_config.requireAuth && _token.empty()) {
-        throw std::runtime_error("WebApi: MYPROT_API_TOKEN 未设置但 webApi.requireAuth=true");
+        throw std::runtime_error("WebApi: UNIPROTOGATE_API_TOKEN (或 MYPROT_API_TOKEN) 未设置但 webApi.requireAuth=true");
     }
     RegisterRoutes();
 }
@@ -496,6 +505,17 @@ void WebApiServer::StreamClose(const std::shared_ptr<StreamSession>& session) {
 
 // ────────── 路由 ──────────
 
+WebApiServer::Response WebApiServer::ProtocolReadOnlyResponse() {
+    return Response(403, "application/json",
+                    "{\"error\":\"protocols are read-only in this edition\"}");
+}
+
+WebApiServer::Response WebApiServer::VariablesOnlyResponse() {
+    return Response(403, "application/json",
+                    "{\"error\":\"tags.json is engineering-owned in variables-only mode; "
+                    "use PUT /api/variables to maintain acquisition tags\"}");
+}
+
 void WebApiServer::RegisterRoutes() {
     using Service::ConfigScope;
 
@@ -508,7 +528,13 @@ void WebApiServer::RegisterRoutes() {
                             Core::VersionString() +
                             "\",\"authRequired\":" +
                             (_config.requireAuth ? "true" : "false") +
-                            ",\"tls\":" + (_tlsBuilt ? "true" : "false") + "}");
+                            ",\"tls\":" + (_tlsBuilt ? "true" : "false") +
+                            ",\"edition\":\"" +
+                            (_protocolsReadOnly ? "lite" : "full") + "\"" +
+                            ",\"protocolsReadOnly\":" +
+                            (_protocolsReadOnly ? "true" : "false") +
+                            ",\"variablesOnly\":" +
+                            (_variablesOnly ? "true" : "false") + "}");
     });
 
     // ── /metrics 免认证 (Prometheus 抓取; architecture/05 可观测性) ──
@@ -558,6 +584,13 @@ void WebApiServer::RegisterRoutes() {
         if (!ScopeFromString(req.Param("scope"), &scope)) {
             return Response(404, "application/json", "{\"error\":\"unknown scope\"}");
         }
+        // 精简版: 内置协议只读 — 写入/删除/回滚一律拒绝，避免协议行为被就地篡改
+        if (scope == ConfigScope::Protocol && _protocolsReadOnly)
+            return ProtocolReadOnlyResponse();
+        // 采集变量维护模式: 整份 tags.json 不可写 (含 devices/resilience/webApi),
+        // 采集变量统一走 /api/variables 专用接口
+        if (scope == ConfigScope::Tags && _variablesOnly)
+            return VariablesOnlyResponse();
         auto res = _store.Save(scope, req.Param("name"), req.body);
         if (!res.has_value()) return ErrorResponse(res.error());
         return Response(200, "application/json", "{\"ok\":true}");
@@ -568,6 +601,11 @@ void WebApiServer::RegisterRoutes() {
         if (!ScopeFromString(req.Param("scope"), &scope)) {
             return Response(404, "application/json", "{\"error\":\"unknown scope\"}");
         }
+        // 精简版: 内置协议只读 — 写入/删除/回滚一律拒绝，避免协议行为被就地篡改
+        if (scope == ConfigScope::Protocol && _protocolsReadOnly)
+            return ProtocolReadOnlyResponse();
+        if (scope == ConfigScope::Tags && _variablesOnly)
+            return VariablesOnlyResponse();
         auto res = _store.Delete(scope, req.Param("name"));
         if (!res.has_value()) return ErrorResponse(res.error());
         return Response(200, "application/json", "{\"ok\":true}");
@@ -604,6 +642,11 @@ void WebApiServer::RegisterRoutes() {
         if (!ScopeFromString(req.Param("scope"), &scope)) {
             return Response(404, "application/json", "{\"error\":\"unknown scope\"}");
         }
+        // 精简版: 内置协议只读 — 写入/删除/回滚一律拒绝，避免协议行为被就地篡改
+        if (scope == ConfigScope::Protocol && _protocolsReadOnly)
+            return ProtocolReadOnlyResponse();
+        if (scope == ConfigScope::Tags && _variablesOnly)
+            return VariablesOnlyResponse();
         auto res = _store.Rollback(scope, req.Param("name"), req.Param("tag"));
         if (!res.has_value()) return ErrorResponse(res.error());
         return Response(200, "application/json", "{\"ok\":true}");

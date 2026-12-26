@@ -37,6 +37,7 @@
 #include "MyProt/Simulation/SimulationServer.hpp"
 #include "MyProt/Simulation/TemplateMatcher.hpp"
 #include "../App/RuntimeGlue.hpp"
+#include "../App/SimApi.hpp"
 #include "../App/HttpRouter.hpp"
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -273,6 +274,64 @@ void Check(const char* name, bool condition) {
         ++g_failed;
     }
 }
+// ── E2E 夹具: 仿真器生命周期 (精简版产品不含仿真, 仅测试通过该回调注入) ──
+MyProt::App::SimLifecycle MakeSimLifecycle(
+        SimServerMap& sims,
+        std::vector<std::unique_ptr<MyProt::Simulation::SimulationServer> >& owners) {
+    return [&sims, &owners](const MyProt::Core::RuntimeSnapshotPtr& snapshot)
+            -> MyProt::Core::VoidExpected {
+        typedef std::pair<const MyProt::Core::ProtocolConfig*,
+                          const MyProt::Core::SimulationConfig*> Binding;
+        std::vector<Binding> bindings;
+        for (size_t i = 0; i < snapshot->protocols.size(); ++i) {
+            const MyProt::Core::ProtocolConfig& proto = snapshot->protocols[i];
+            if (proto.simulation.listenPort > 0) {
+                bindings.push_back(Binding(&proto, &proto.simulation));
+            }
+        }
+        // 旧版单实例回退: 协议级未配置时使用 server.json 的 simulation 段 (E2E 夹具)
+        if (bindings.empty() && !snapshot->protocols.empty()
+                && snapshot->server.simulation.listenPort > 0) {
+            bindings.push_back(Binding(&snapshot->protocols[0],
+                                       &snapshot->server.simulation));
+        }
+
+        // 先校验端口冲突, 失败时旧仿真器保持运行
+        std::map<uint16_t, std::string> ports;
+        for (size_t i = 0; i < bindings.size(); ++i) {
+            const uint16_t port = bindings[i].second->listenPort;
+            std::map<uint16_t, std::string>::const_iterator prev = ports.find(port);
+            if (prev != ports.end()) {
+                return MyProt::Core::Unexpected(
+                    MyProt::Core::Error::Code::ConfigError,
+                    "simulation port conflict: " + prev->second + " / "
+                        + bindings[i].first->protocolName);
+            }
+            ports[port] = bindings[i].first->protocolName;
+        }
+
+        for (size_t i = 0; i < owners.size(); ++i) owners[i]->Stop();
+        owners.clear();
+        sims.clear();
+        for (size_t i = 0; i < bindings.size(); ++i) {
+            const MyProt::Core::ProtocolConfig* proto = bindings[i].first;
+            const std::shared_ptr<const MyProt::Core::ProtocolConfig> pin(
+                snapshot, proto);
+            std::unique_ptr<MyProt::Simulation::SimulationServer> server(
+                new MyProt::Simulation::SimulationServer(pin, *bindings[i].second));
+            std::string err;
+            if (!server->Start(err)) {
+                return MyProt::Core::Unexpected(
+                    MyProt::Core::Error::Code::ConfigError,
+                    "simulation start failed: " + err);
+            }
+            sims[proto->protocolName] = server.get();
+            owners.push_back(std::move(server));
+        }
+        return MyProt::Core::VoidExpected();
+    };
+}
+
 int RunE2E() {
     MyProt::Core::Platform::EnableUtf8Console();
 
@@ -2579,326 +2638,6 @@ int RunE2E() {
         std::cout << std::endl;
     }
 
-    // ── (HTTP) /api/preview: 试渲染预览 (协议 + 操作 + 变量 → 请求字节) ──
-    std::cout << "--- Test 13d: /api/preview ---" << std::endl;
-    {
-        MyProt::Service::ConfigStoreOptions pOpts;
-        pOpts.configDir = "configs";
-        MyProt::Service::ConfigStore pStore(pOpts);
-
-        MyProt::Core::WebApiConfig pCfg;
-        pCfg.bindAddress = "127.0.0.1:18087";
-        pCfg.requireAuth = false;
-        // 本用例连发十余次请求: 放宽令牌桶, 避免 429 把断言变成假失败
-        pCfg.rateLimitRps = 200;
-        pCfg.rateLimitBurst = 200;
-        MyProt::WebApi::WebApiServer pApi(pCfg, pStore);
-        pApi.SetExtHandler([&pStore](const std::string& m, const std::string& p,
-                                     const std::string& b) {
-            HttpRequest req;
-            req.method = m;
-            req.path = p;
-            req.body = b;
-            // 与 main.cpp 同序: 子路径先于 /api/preview (后者前缀会吞掉它)
-            if (p.compare(0, 21, "/api/preview/response") == 0) {
-                return HandleResponsePreviewApi(pStore, req);
-            }
-            return HandlePreviewApi(pStore, req);
-        });
-        std::thread pThread([&pApi]() { pApi.Start(); });
-
-        asio::io_context pIo;
-        SyncTcpClient pClient(pIo);
-        auto PReq = [&pClient](const std::string& req) -> std::string {
-            if (!pClient.Connect("127.0.0.1", 18087)) return std::string();
-            const std::vector<uint8_t> raw = pClient.SendReceiveAll(
-                std::vector<uint8_t>(req.begin(), req.end()));
-            pClient.Close();
-            return std::string(raw.begin(), raw.end());
-        };
-        auto PPost = [&PReq](const std::string& path, const std::string& body) -> std::string {
-            const std::string req = "POST " + path + " HTTP/1.1\r\nHost: t\r\n"
-                "Content-Type: application/json\r\nContent-Length: "
-                + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-            return PReq(req);
-        };
-
-        // 候选协议 (与 Service 层单测同构: 10B 帧, 长度槽位 = 总长 - 4)
-        nlohmann::json proto;
-        proto["schemaVersion"] = 2;
-        proto["protocolName"] = "e2e-preview";
-        proto["transport"]["type"] = "Tcp";
-        proto["transport"]["defaultPort"] = 9000;
-        proto["framing"]["type"] = "LengthField";
-        proto["framing"]["lengthFieldOffset"] = 2;
-        proto["framing"]["lengthFieldLength"] = 2;
-        proto["framing"]["lengthIncludesHeader"] = false;
-        proto["framing"]["byteOrder"] = "BigEndian";
-        proto["framing"]["headerLength"] = 4;
-        proto["framing"]["maxFrameSize"] = 256;
-        proto["inputs"]["UnitID"]["source"] = "static";
-        proto["inputs"]["UnitID"]["value"] = 1;
-        proto["operations"]["Read"]["kind"] = "read";
-        proto["operations"]["Read"]["requestTemplate"] = nlohmann::json::array(
-            {"AA BB", "{Len:X4}", "{UnitID:X4}", "{AddrHi:X4}", "{AddrLo:X4}"});
-        proto["operations"]["Read"]["inputs"]["AddrHi"]["source"] = "static";
-        proto["operations"]["Read"]["inputs"]["AddrHi"]["value"] = 0;
-        proto["operations"]["Read"]["inputs"]["AddrLo"]["source"] = "static";
-        proto["operations"]["Read"]["inputs"]["AddrLo"]["value"] = 100;
-        proto["operations"]["Read"]["outputs"]["Len"]["source"] = "auto";
-        proto["operations"]["Read"]["outputs"]["Len"]["strategy"] = "derivedLength";
-        proto["operations"]["Read"]["outputs"]["Len"]["expr"] = "{Frame:fixed} - 4";
-        proto["operations"]["Read"]["responseParser"]["validCondition"] = "resp[0] == 0";
-        proto["operations"]["Read"]["responseParser"]["dataStartIndex"] = 1;
-        proto["operations"]["Read"]["responseParser"]["dataLengthExpr"] = "";
-        proto["handshake"] = nlohmann::json::array();
-
-        nlohmann::json body;
-        body["operation"] = "Read";
-        body["variables"]["UnitID"] = 7;
-        body["protocol"] = proto;          // 对象形态的候选协议
-
-        std::string pResp;
-        for (int i = 0; i < 20 && pResp.empty(); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            pResp = PPost("/api/preview?scope=protocols", body.dump());
-        }
-        Check("POST 候选协议(对象) + 覆盖变量 → 200 + ok:true + 正确帧字节",
-              pResp.find("200") != std::string::npos &&
-              pResp.find("\"ok\":true") != std::string::npos &&
-              pResp.find("AA BB 00 06 00 07 00 00 00 64") != std::string::npos &&
-              pResp.find("\"lengthField\"") != std::string::npos);
-
-        // 注释文本形态的候选协议: 与无注释版本渲染结果一致
-        body["protocol"] = "// 头部注释\n" + proto.dump(2);
-        body["variables"] = nlohmann::json::object();
-        const std::string pCommented = PPost("/api/preview?scope=protocols", body.dump());
-        Check("POST 候选协议(带注释文本) → 200 + 同一帧字节",
-              pCommented.find("\"ok\":true") != std::string::npos &&
-              pCommented.find("AA BB 00 06 00 01 00 00 00 64") != std::string::npos);
-
-        // 帧长槽位不一致: 200 + ok:false + 可读原因
-        nlohmann::json bad = proto;
-        bad["operations"]["Read"]["outputs"]["Len"]["expr"] = "{Frame:fixed} - 3";
-        body["protocol"] = bad;
-        const std::string pBad = PPost("/api/preview?scope=protocols", body.dump());
-        Check("POST 帧长不一致 → 200 + ok:false + 帧长一致性原因",
-              pBad.find("200") != std::string::npos &&
-              pBad.find("\"ok\":false") != std::string::npos &&
-              pBad.find("帧长一致性") != std::string::npos);
-
-        // 参数校验
-        const std::string pBadScope = PReq(
-            "GET /api/preview?scope=tags&name=tags HTTP/1.1\r\n"
-            "Host: t\r\nConnection: close\r\n\r\n");
-        Check("scope 非 protocols → 400", pBadScope.find("400") != std::string::npos);
-        const std::string pNoName = PReq(
-            "GET /api/preview?scope=protocols HTTP/1.1\r\n"
-            "Host: t\r\nConnection: close\r\n\r\n");
-        Check("缺 name (且无候选协议) → 400", pNoName.find("400") != std::string::npos);
-        const std::string pBadBody = PPost("/api/preview?scope=protocols", "{ not json");
-        Check("POST 请求体非法 JSON → 400", pBadBody.find("400") != std::string::npos);
-
-        // 磁盘协议 (发布配置): 只列出操作清单, 不渲染
-        const std::string pDisk = PReq(
-            "GET /api/preview?scope=protocols&name=modbus-tcp HTTP/1.1\r\n"
-            "Host: t\r\nConnection: close\r\n\r\n");
-        Check("GET 磁盘协议 → 200 + operations 清单 (或文件缺失时 404)",
-              (pDisk.find("200") != std::string::npos &&
-               pDisk.find("\"operations\":[") != std::string::npos) ||
-              pDisk.find("404") != std::string::npos);
-
-        // ── (HTTP) /api/preview/response: 响应字节 → 值 (试渲染的反向) ──
-        std::cout << "--- Test 13e: /api/preview/response ---" << std::endl;
-        nlohmann::json rbody;
-        rbody["protocol"] = proto;
-        rbody["operation"] = "Read";
-        rbody["hex"] = "00 00 2A 00";      // dataStartIndex=1 → "00 2A 00"; byteCount=2 → "00 2A"
-        rbody["finalType"] = "UInt16";
-        rbody["byteCount"] = 2;
-        const std::string rOk = PPost("/api/preview/response?scope=protocols", rbody.dump());
-        Check("POST 响应解析 → 200 + ok:true + 值 42 + 条件满足",
-              rOk.find("200") != std::string::npos &&
-              rOk.find("\"ok\":true") != std::string::npos &&
-              rOk.find("\"text\":\"42\"") != std::string::npos &&
-              rOk.find("\"rawHex\":\"00 2A\"") != std::string::npos &&
-              rOk.find("\"dataStartIndex\":1") != std::string::npos &&
-              rOk.find("\"condition\":{\"checked\":true,\"expr\":\"resp[0] == 0\",\"ok\":true}") !=
-                  std::string::npos);
-
-        // 标签级换算链 (v5 C1): 42 -> ×2 +1 = 85, 并回报换算前值
-        nlohmann::json conv;
-        conv["kind"] = "scale";
-        conv["k"] = 2.0;
-        conv["b"] = 1.0;
-        nlohmann::json rConv = rbody;
-        rConv["converters"] = nlohmann::json::array();
-        rConv["converters"].push_back(conv);
-        const std::string rConvResp =
-            PPost("/api/preview/response?scope=protocols", rConv.dump());
-        Check("POST 响应解析 + 标签换算链 → 85 且回报换算前值 42",
-              rConvResp.find("\"text\":\"85\"") != std::string::npos &&
-              rConvResp.find("\"text\":\"42\"") != std::string::npos &&
-              rConvResp.find("\"valueBeforeConversion\":") != std::string::npos);
-
-        // validCondition 不满足: 200 + ok:false + 原因可读 (不给看似正常的值)
-        nlohmann::json rCond = rbody;
-        rCond["hex"] = "01 00 2A";
-        const std::string rBadCond = PPost("/api/preview/response?scope=protocols", rCond.dump());
-        Check("POST 响应解析 validCondition 不满足 → 200 + ok:false + 条件原因",
-              rBadCond.find("200") != std::string::npos &&
-              rBadCond.find("\"ok\":false") != std::string::npos &&
-              rBadCond.find("validCondition") != std::string::npos &&
-              rBadCond.find("\"value\":null") != std::string::npos);
-
-        // 路由不被 /api/preview 吞掉: 缺 hex 的报错只存在于响应解析 handler
-        nlohmann::json rNoHex;
-        rNoHex["protocol"] = proto;
-        rNoHex["operation"] = "Read";
-        const std::string rNoHexResp =
-            PPost("/api/preview/response?scope=protocols", rNoHex.dump());
-        Check("POST 响应解析缺 hex → 400 + 缺少 hex 响应字节",
-              rNoHexResp.find("400") != std::string::npos &&
-              rNoHexResp.find("缺少 hex 响应字节") != std::string::npos);
-
-        pApi.Stop();
-        pThread.join();
-        std::cout << std::endl;
-    }
-
-    // ── (HTTP) /api/preview/pull: 试拉取 (ADR-0023, 路由须先于 /api/preview) ──
-    std::cout << "--- Test 13f: /api/preview/pull ---" << std::endl;
-    {
-        MyProt::Service::ConfigStoreOptions fOpts;
-        fOpts.configDir = "configs";
-        MyProt::Service::ConfigStore fStore(fOpts);
-
-        // 固定响应 (根数组 = arrayOfItems 契约): 4 条标签; METER-01.Unknown 不在 declaredTags 中 -> extra
-        CannedHttpServer pullSrv(18088,
-            "["
-            "{\"tag\":\"METER-01.Temp\",\"value\":21.5},"
-            "{\"tag\":\"METER-01.Pressure\",\"value\":101.3},"
-            "{\"tag\":\"METER-01.Level\",\"value\":42},"
-            "{\"tag\":\"METER-01.Unknown\",\"value\":7}]");
-        pullSrv.Start();
-
-        MyProt::Core::WebApiConfig fCfg;
-        fCfg.bindAddress = "127.0.0.1:18089";
-        fCfg.requireAuth = false;
-        fCfg.rateLimitRps = 200;
-        fCfg.rateLimitBurst = 200;
-        MyProt::WebApi::WebApiServer fApi(fCfg, fStore);
-
-        asio::io_context fIo;
-        SimServerMap fSims;
-        std::vector<std::unique_ptr<MyProt::Simulation::SimulationServer> > fOwners;
-        MyProt::Polling::LatestValueStore fLatest;
-        // 试拉取只读 ConfigStore; 其余运行时成员可为空
-        AppContext fCtx = {
-            &fIo, nullptr, nullptr, EngineStarter(), nullptr,
-            &fLatest, &fSims, &fOwners, &fStore, nullptr, nullptr };
-
-        // 与 main.cpp 同序注册: 子路径先于 "/api/preview" (前缀匹配, 后者会吞掉它)
-        HttpRouter fRoutes;
-        fRoutes.Add("/api/preview/response",
-            [](const AppContext& c, const HttpRequest& r) {
-                return HandleResponsePreviewApi(*c.store, r);
-            });
-        fRoutes.Add("/api/preview/pull",
-            [](const AppContext& c, const HttpRequest& r) {
-                return HandlePullPreviewApi(*c.store, r);
-            });
-        fRoutes.Add("/api/preview",
-            [](const AppContext& c, const HttpRequest& r) {
-                return HandlePreviewApi(*c.store, r);
-            });
-        fApi.SetExtHandler([&fCtx, &fRoutes](const std::string& m, const std::string& p,
-                                             const std::string& b) {
-            HttpRequest req;
-            req.method = m;
-            req.path = p;
-            req.body = b;
-            return fRoutes.Dispatch(fCtx, req);
-        });
-        std::thread fThread([&fApi]() { fApi.Start(); });
-
-        asio::io_context fClientIo;
-        SyncTcpClient fClient(fClientIo);
-        auto FReq = [&fClient](const std::string& req) -> std::string {
-            if (!fClient.Connect("127.0.0.1", 18089)) return std::string();
-            const std::vector<uint8_t> raw = fClient.SendReceiveAll(
-                std::vector<uint8_t>(req.begin(), req.end()));
-            fClient.Close();
-            return std::string(raw.begin(), raw.end());
-        };
-        auto FPost = [&FReq](const std::string& path, const std::string& body) -> std::string {
-            const std::string req = "POST " + path + " HTTP/1.1\r\nHost: t\r\n"
-                "Content-Type: application/json\r\nContent-Length: "
-                + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-            return FReq(req);
-        };
-        for (int i = 0; i < 20; ++i) {
-            if (!FReq("GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n").empty()) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-
-        // 正常路径: 真实 HTTP 请求 + 映射命中/未命中/额外标签
-        nlohmann::json pullBody;
-        pullBody["url"] = "http://127.0.0.1:18088/tags";
-        pullBody["method"] = "GET";
-        pullBody["timeoutMs"] = 2000;
-        pullBody["arrayOfItems"] = true;
-        pullBody["tagField"] = "tag";
-        pullBody["valueField"] = "value";
-        pullBody["declaredTags"] = nlohmann::json::array();
-        pullBody["declaredTags"].push_back("METER-01.Temp");
-        pullBody["declaredTags"].push_back("METER-01.Pressure");
-        pullBody["declaredTags"].push_back("METER-01.Level");
-        pullBody["declaredTags"].push_back("METER-01.Missing");
-        const std::string fOk = FPost("/api/preview/pull", pullBody.dump());
-        Check("POST 试拉取 → 200 + ok:true + status:200 + 3 条映射",
-              fOk.find("HTTP/1.1 200") != std::string::npos &&
-              fOk.find("\"ok\":true") != std::string::npos &&
-              fOk.find("\"status\":200") != std::string::npos &&
-              fOk.find("\"tag\":\"METER-01.Temp\"") != std::string::npos &&
-              fOk.find("\"tag\":\"METER-01.Pressure\"") != std::string::npos &&
-              fOk.find("\"tag\":\"METER-01.Level\"") != std::string::npos);
-        Check("POST 试拉取 → declaredTags 未命中/额外标签如实回报",
-              fOk.find("\"unmapped\":[\"METER-01.Missing\"]") != std::string::npos &&
-              fOk.find("\"extra\":[\"METER-01.Unknown\"]") != std::string::npos &&
-              fOk.find("\"mappingError\":\"\"") != std::string::npos);
-
-        // 路由不被 /api/preview 吞掉: 缺 url 的报错只存在于试拉取 handler
-        const std::string fNoUrl = FPost("/api/preview/pull", "{}");
-        Check("POST 试拉取缺 url → 400 + url 须为字符串 (未被 /api/preview 吞掉)",
-              fNoUrl.find("HTTP/1.1 400") != std::string::npos &&
-              fNoUrl.find("url 须为字符串") != std::string::npos);
-        const std::string fGet = FReq(
-            "GET /api/preview/pull HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
-        Check("GET 试拉取 → 405", fGet.find("HTTP/1.1 405") != std::string::npos);
-
-        // 目标不可达: 预览本身成功处理 (200), 业务结果 ok:false
-        nlohmann::json pullDown = pullBody;
-        pullDown["url"] = "http://127.0.0.1:18090/tags";
-        pullDown["timeoutMs"] = 500;
-        const std::string fDown = FPost("/api/preview/pull", pullDown.dump());
-        Check("POST 试拉取目标不可达 → 200 + ok:false + status:0 + error 非空",
-              fDown.find("HTTP/1.1 200") != std::string::npos &&
-              fDown.find("\"ok\":false") != std::string::npos &&
-              fDown.find("\"status\":0") != std::string::npos &&
-              fDown.find("\"error\":\"\"") == std::string::npos);
-
-        // 兄弟路由仍可达: 通用试渲染不受影响
-        const std::string fGeneric = FPost("/api/preview?scope=protocols", "{}");
-        Check("POST /api/preview 仍走通用试渲染 (缺 name → 400)",
-              fGeneric.find("HTTP/1.1 400") != std::string::npos &&
-              fGeneric.find("缺少 name") != std::string::npos);
-
-        fApi.Stop();
-        fThread.join();
-        pullSrv.Stop();
-        std::cout << std::endl;
-    }
 
     // ── reload 联动测试 (ApplyRuntimeSync: 引擎快照重建 + 仿真器重启) ──
     std::cout << "--- Test 16: Reload Runtime Sync ---" << std::endl;
@@ -2991,6 +2730,7 @@ int RunE2E() {
         std::thread rioThread([&rio]() { rio.run(); });
         SimServerMap sims;
         std::vector<std::unique_ptr<MyProt::Simulation::SimulationServer> > owners;
+        MyProt::App::SimLifecycle rSim = MakeSimLifecycle(sims, owners);
         MyProt::Polling::LatestValueStore latest;
 
         // 引擎侧装配 (与 RunProduction 同构): lookup 读取当前代配置快照
@@ -3046,8 +2786,7 @@ int RunE2E() {
         AppContext rCtx = {
             &rio, &rgw, &rengine, rStart,
             &rSnapshotHolder,
-            &latest, &sims, &owners, &rStore,
-            nullptr   // mqtt: E2E 不启用北向发布
+            &latest, &rStore, rSim
         };
 
         // 12a: 首次装配 (引擎启动 + 引擎线程 post) → 与生产同一入口
@@ -3291,6 +3030,7 @@ int RunE2E() {
         std::thread wThread([&wio]() { wio.run(); });
         SimServerMap sims;
         std::vector<std::unique_ptr<MyProt::Simulation::SimulationServer> > owners;
+        MyProt::App::SimLifecycle wSim = MakeSimLifecycle(sims, owners);
         MyProt::Polling::LatestValueStore latest;
 
         // 引擎侧装配 (与生产/Test12 同构): lookup 读取当前代配置快照
@@ -3356,8 +3096,7 @@ int RunE2E() {
         AppContext wCtx = {
             &wio, &wgw, &wengine, wStart,
             &wSnapshotHolder,
-            &latest, &sims, &owners, &store,
-            nullptr   // mqtt: E2E 不启用北向发布
+            &latest, &store, wSim
         };
         Check("17-1: 冷启动 ApplyRuntimeSync 成功",
               ApplyRuntimeSync(kDir, wCtx, nullptr).has_value());
@@ -3377,8 +3116,8 @@ int RunE2E() {
                 return HandleDataApi(r, *c.latest);
             });
         extRoutes.Add("/api/sim",
-            [](const AppContext& c, const HttpRequest& r) {
-                return HandleSimApi(r, *c.sims);
+            [&sims](const AppContext&, const HttpRequest& r) {
+                return HandleSimApi(r, sims);
             });
         api.SetExtHandler([&wCtx, &extRoutes](const std::string& m,
                                               const std::string& p,
@@ -3659,6 +3398,7 @@ int RunE2E() {
         std::thread vThread([&vio]() { vio.run(); });
         SimServerMap vSims;
         std::vector<std::unique_ptr<MyProt::Simulation::SimulationServer> > vOwners;
+        MyProt::App::SimLifecycle vSim = MakeSimLifecycle(vSims, vOwners);
         MyProt::Polling::LatestValueStore vLatest;
 
         // 引擎侧装配 (与生产同构): lookup 读取当前代配置快照
@@ -3707,8 +3447,7 @@ int RunE2E() {
         AppContext vCtx = {
             &vio, &vgw, &vengine, vStart,
             &vSnapshotHolder,
-            &vLatest, &vSims, &vOwners, &vStore,
-            nullptr   // mqtt: E2E 不启用北向发布
+            &vLatest, &vStore, vSim
         };
         Check("19-1: ApplyRuntimeSync 成功",
               ApplyRuntimeSync(kDir15, vCtx, nullptr).has_value());
@@ -3728,8 +3467,8 @@ int RunE2E() {
                 return HandleDataApi(r, *c.latest);
             });
         vRoutes.Add("/api/sim",
-            [](const AppContext& c, const HttpRequest& r) {
-                return HandleSimApi(r, *c.sims);
+            [&vSims](const AppContext&, const HttpRequest& r) {
+                return HandleSimApi(r, vSims);
             });
         vApi.SetExtHandler([&vCtx, &vRoutes](const std::string& m,
                                               const std::string& p,
@@ -3945,8 +3684,7 @@ int RunE2E() {
         AppContext t16Ctx = {
             &vio, &vgw, &vengine, vStart,
             &vSnapshotHolder,
-            &vLatest, &vSims, &vOwners, &vStore,
-            nullptr   // mqtt: E2E 不启用北向发布
+            &vLatest, &vStore, vSim
         };
         // Test 16 需要一个 R.W16 标签 + PLC-RB 设备 (与 PLC-V 隔离).
         // 走 ApplyRuntimeSync 不可 (会冲突 R.W15); 用 ConfigStore 局部 PUT

@@ -14,7 +14,7 @@ const busy = ref(false)
 const highlights = [
   { t: '声明式协议模板', d: '请求模板 + 变量池 + 派生表达式, 不改代码接新协议' },
   { t: '统一标签模型', d: '设备、标签、写能力在一处配置, 采集与写入同一契约' },
-  { t: '内置仿真与自检', d: '无现场设备也能联调; 保存前只读校验阻断错误配置' }
+  { t: '内置协议即用', d: '6 份内置协议随发布包提供, 本版本只读保护' }
 ]
 
 async function submit() {
@@ -40,7 +40,7 @@ async function submit() {
     <section class="gate-brand">
       <div class="brand-top">
         <span class="brand-mark">MP</span>
-        <span class="brand-name">MyProt</span>
+        <span class="brand-name">UniProtoGate</span>
       </div>
       <h1 class="brand-title">{{ t('工业协议接入与设备管理控制台') }}</h1>
       <p class="brand-sub">{{ t('配置协议、接入设备、查看实时数据 — 全部在这个界面完成。') }}</p>
@@ -50,7 +50,7 @@ async function submit() {
           <span class="bl-desc">{{ t(h.d) }}</span>
         </li>
       </ul>
-      <p class="brand-foot">{{ t('管理 API 由环境变量 MYPROT_API_TOKEN 保护') }}</p>
+      <p class="brand-foot">{{ t('管理 API 由环境变量 UNIPROTOGATE_API_TOKEN 保护') }}</p>
     </section>
 
     <section class="gate-form">

@@ -249,7 +249,7 @@ let writeIndexTimer = null
 
 // ── 行内写: 双击数值单元格 → 输入 → Enter 提交 / Esc 或失焦取消 ──
 // 抽屉仍保留: 字节 (hex)、多写标签切换、非标量类型等高级场景走抽屉
-const INLINE_RB_KEY = 'mp.inline.readback'
+const INLINE_RB_KEY = 'upg.inline.readback'
 const inlineReadBack = ref(readInlineReadBack())
 const inlineEdit = ref(null)    // { key, tagName, step, text, busy, err }
 const inlineFlash = ref('')     // 写入成功后短亮标记的行 key
@@ -590,11 +590,9 @@ onUnmounted(() => {
       <EmptyState
         v-if="!grouped.length && !busy"
         :title="t('暂无采集数据')"
-        :desc="t('先在「协议配置」创建协议, 再到「设备与标签」添加设备与标签; 引擎轮询到第一批采集值后, 这里会自动出现数据。没有现场设备时可用「仿真控制」启动寄存器仿真。')"
+        :desc="t('先在「配置」中确认协议, 再到「设备与标签」添加设备与标签; 引擎轮询到第一批采集值后, 这里会自动出现数据。')"
         :action-text="t('去添加标签')"
-        :secondary-text="t('去启动仿真')"
         @action="emit('navigate', 'tags', { add: 'tag' })"
-        @secondary="emit('navigate', 'sim', null)"
       />
     </div>
 

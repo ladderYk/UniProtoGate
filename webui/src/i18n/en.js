@@ -55,6 +55,18 @@ export const EN = {
     'The current configuration has unsaved changes that will be lost if you leave. Leave anyway?',
   '登录已失效, 请重新输入 Token': 'Session expired. Please enter your token again.',
 
+  // ── 精简版: 内置协议只读 ──
+  '只读 — 内置协议不可修改': 'Read-only — built-in protocols cannot be modified',
+  '先在「配置」中确认协议, 再到「设备与标签」添加设备与标签; 引擎轮询到第一批采集值后, 这里会自动出现数据。':
+    'Confirm a protocol under Configuration, then add devices and tags under Devices & Tags. Data appears here after the first polling cycle.',
+  '已配置但无正常值 — 检查设备连接与地址配置':
+    'Configured but no good values — check device connections and tag addresses',
+  '内置协议数': 'Built-in protocols',
+  '内置协议由发布包提供, 本版本只读; 设备与标签仍可在「设备与标签」中编辑':
+    'Built-in protocols ship with the release and are read-only in this edition; devices and tags remain editable under Devices & Tags',
+  '内置协议只读 — 设备与标签仍可在「设备与标签」中增删改':
+    'Built-in protocols are read-only — devices and tags can still be added, edited or removed under Devices & Tags',
+
   // ── 登录页 ──
   '声明式协议模板': 'Declarative protocol templates',
   '请求模板 + 变量池 + 派生表达式, 不改代码接新协议':
@@ -63,13 +75,16 @@ export const EN = {
   '设备、标签、写能力在一处配置, 采集与写入同一契约':
     'Devices, tags and write capability configured together — polling and writes share one contract.',
   '内置仿真与自检': 'Built-in simulator and validation',
+  '内置协议即用': 'Built-in protocols included',
+  '6 份内置协议随发布包提供, 本版本只读保护':
+    'Six built-in protocols ship with the release and are read-only in this edition',
   '无现场设备也能联调; 保存前只读校验阻断错误配置':
     'Test without field devices; read-only validation blocks bad configurations before saving.',
   '工业协议接入与设备管理控制台': 'Industrial Protocol Gateway & Device Console',
   '配置协议、接入设备、查看实时数据 — 全部在这个界面完成。':
     'Configure protocols, connect devices and watch live data — all in one console.',
-  '管理 API 由环境变量 MYPROT_API_TOKEN 保护':
-    'The management API is protected by the MYPROT_API_TOKEN environment variable',
+  '管理 API 由环境变量 UNIPROTOGATE_API_TOKEN 保护':
+    'The management API is protected by the UNIPROTOGATE_API_TOKEN environment variable',
   '登录管理控制台': 'Sign in to the console',
   '请输入管理 API Token': 'Enter the management API token',
   '粘贴 Token': 'Paste token',
@@ -1289,4 +1304,159 @@ export const EN = {
     'This device has no ingest configured; saving will fail validation (rule 13)',
   '该设备未配置 pull, 保存会校验失败 (规则13)':
     'This device has no pull configured; saving will fail validation (rule 13)',
+
+  // ── 采集变量维护模式 (方案 B) ──
+  '维护': 'Maintain',
+  '采集变量': 'Acquisition Tags',
+  '采集变量维护模式已开启: 仅 /api/variables 可写 tags 数组, 工程态字段只读':
+    'Variables-only mode enabled: only /api/variables can write the tags array; engineering fields are read-only',
+  '只维护采集点位; 设备连接与系统参数由工程态锁定, 保存后自动热重载':
+    'Maintain acquisition points only; device connections and system parameters are locked by engineering, auto hot-reload on save',
+  '{n} 个设备 · {m} 个变量': '{n} devices · {m} variables',
+  '新增变量': 'Add tag',
+  '放弃修改': 'Discard',
+  '保存中…': 'Saving…',
+  '已保存 {n} 个采集变量并热重载': 'Saved {n} acquisition tags and hot-reloaded',
+  '保存失败, 请检查下方校验提示': 'Save failed; check the validation messages below',
+  '校验失败, 共 {n} 项:': 'Validation failed, {n} issue(s):',
+  '变量名': 'Tag name',
+  '标签': 'Label',
+  '点位类型': 'Point type',
+  '地址': 'Address',
+  '周期 (ms)': 'Interval (ms)',
+  '操作': 'Actions',
+  '编辑': 'Edit',
+  '删除': 'Delete',
+  '暂无采集变量, 点击「新增变量」开始': 'No acquisition tags yet; click "Add tag" to start',
+  '编辑采集变量': 'Edit acquisition tag',
+  '新增采集变量': 'Add acquisition tag',
+  '设备': 'Device',
+  '变量名已存在: {n}': 'Tag name already exists: {n}',
+  '请填写变量名': 'Enter a tag name',
+  '请先选择设备与点位类型': 'Select a device and point type first',
+  '例如 PLC-001.Temp': 'e.g. PLC-001.Temp',
+  '可选, 显示用名称': 'Optional display name',
+  '可选, 例如 ℃ / %': 'Optional, e.g. ℃ / %',
+  '字节数': 'Byte count',
+  '寄存器号': 'Register no.',
+  '字节地址': 'Byte address',
+  '字节偏移': 'Byte offset',
+  '字地址': 'Word address',
+  '保持寄存器 (UInt16)': 'Holding register (UInt16)',
+  '保持寄存器 (Int32)': 'Holding register (Int32)',
+  '保持寄存器 (Float)': 'Holding register (Float)',
+  '保持寄存器 (字节块)': 'Holding register (byte block)',
+  '输入寄存器 (UInt16)': 'Input register (UInt16)',
+  '线圈 (Bool)': 'Coil (Bool)',
+  '离散输入 (Bool)': 'Discrete input (Bool)',
+  'DB 字 (UInt16)': 'DB word (UInt16)',
+  'DB 双字 (Int32)': 'DB dword (Int32)',
+  'DB 浮点 (Float)': 'DB real (Float)',
+  'DB 位 (Bool)': 'DB bit (Bool)',
+  '机器人状态': 'Robot status',
+  '机器人位置': 'Robot position',
+  '电池电量': 'Battery level',
+  'D 寄存器 (UInt16)': 'D register (UInt16)',
+  '字 (UInt16)': 'Word (UInt16)',
+  '偏移读取 (UInt16)': 'Offset read (UInt16)',
+  '确定': 'OK',
+  '自动生成的操作与参数 (无需手填)': 'Auto-generated operation & parameters (no manual entry)',
+
+  // ── 协议级提示 (选择设备/协议时显示) ──
+  'Modbus TCP: 标准寄存器/线圈采集。寄存器号按 1 寄存器 = 2 字节自动换算为字节地址; 线圈/离散输入按字节地址 + 位偏移定位。':
+    'Modbus TCP: standard register/coil polling. Register numbers are converted to byte addresses (1 register = 2 bytes); coils/discrete inputs use byte address + bit offset.',
+  '西门子 S7-1200: 按 DB 数据块读写, 地址填字节偏移 (DBNumber=1、Area=132 即 DB1 已预设)。':
+    'Siemens S7-1200: reads/writes DB blocks; enter a byte offset (DBNumber=1, Area=132 means DB1 is preset).',
+  '仙工 SEER 机器人: 按固定命令读取状态/位置/电量, 无需地址, 返回原始字节。':
+    'SEER robot: fixed commands for status/position/battery; no address needed, returns raw bytes.',
+  '三菱 MC 3E: 按 D 寄存器号采集, 1 寄存器 = 2 字节自动换算。':
+    'Mitsubishi MC 3E: polls by D register number (1 register = 2 bytes, converted automatically).',
+  '欧姆龙 FINS/TCP: 按字地址采集, 1 字 = 2 字节自动换算。':
+    'OMRON FINS/TCP: polls by word address (1 word = 2 bytes, converted automatically).',
+  '倍福 TwinCAT ADS: 按字节偏移读取 IndexOffset。':
+    'Beckhoff TwinCAT ADS: reads IndexOffset by byte offset.',
+
+  // ── 点位类型提示 (选择点位类型/操作时显示) ──
+  '读取保持寄存器, 按 16 位无符号整数解析; 可写 (单寄存器)。':
+    'Read holding register as UInt16; writable (single register).',
+  '读取保持寄存器, 按 32 位有符号整数解析 (占 2 个寄存器); 可写 (多寄存器)。':
+    'Read holding registers as Int32 (2 registers); writable (multiple registers).',
+  '读取保持寄存器, 按 32 位 IEEE754 浮点数解析 (占 2 个寄存器); 可写 (多寄存器)。':
+    'Read holding registers as IEEE754 Float (2 registers); writable (multiple registers).',
+  '读取连续保持寄存器的原始字节块, 字节数可自定义; 只读。':
+    'Read a raw byte block of consecutive holding registers, byte count configurable; read-only.',
+  '读取输入寄存器 (只读区), 按 16 位无符号整数解析。':
+    'Read input registers (read-only area) as UInt16.',
+  '读取线圈位, 按字节地址 + 字节内位偏移定位; 可写 (单线圈)。':
+    'Read a coil bit by byte address + bit offset; writable (single coil).',
+  '读取离散输入位 (只读), 按字节地址 + 字节内位偏移定位。':
+    'Read a discrete input bit (read-only) by byte address + bit offset.',
+  '读取 DB1 数据块的一个字 (16 位无符号整数, 2 字节); 可写。':
+    'Read one word of DB1 (UInt16, 2 bytes); writable.',
+  '读取 DB1 数据块的双字 (32 位有符号整数, 占 4 字节); 可写。':
+    'Read a dword of DB1 (Int32, 4 bytes); writable.',
+  '读取 DB1 数据块的浮点数 (32 位 IEEE754, 占 4 字节); 可写。':
+    'Read a real of DB1 (IEEE754 Float, 4 bytes); writable.',
+  '读取 DB1 数据块的单个位, 按字节偏移 + 位偏移定位; 可写。':
+    'Read a single bit of DB1 by byte offset + bit offset; writable.',
+  '读取机器人状态, 返回原始字节 (JSON 文本), 无需地址。':
+    'Read robot status, returns raw bytes (JSON text), no address needed.',
+  '读取机器人位置, 返回原始字节 (JSON 文本), 无需地址。':
+    'Read robot position, returns raw bytes (JSON text), no address needed.',
+  '读取电池电量, 返回原始字节, 无需地址。':
+    'Read battery level, returns raw bytes, no address needed.',
+  '读取 D 寄存器, 按 16 位无符号整数解析 (1 寄存器 = 2 字节)。':
+    'Read D register as UInt16 (1 register = 2 bytes).',
+  '读取字区, 按 16 位无符号整数解析 (1 字 = 2 字节)。':
+    'Read word area as UInt16 (1 word = 2 bytes).',
+  '按字节偏移读取 IndexOffset, 按 16 位无符号整数解析。':
+    'Read IndexOffset by byte offset as UInt16.',
+
+  // ── 操作名用途说明 (工程态「操作名」/「写操作」下拉) ──
+  '读线圈 (功能码 0x01): 按位读取, 返回 Bool, 按字节地址 + 位偏移定位。':
+    'Read coils (FC 0x01): bit-level read returning Bool, located by byte address + bit offset.',
+  '读离散输入 (0x02): 按位读取只读输入, 返回 Bool, 按字节地址 + 位偏移定位。':
+    'Read discrete inputs (0x02): bit-level read of read-only inputs returning Bool, located by byte address + bit offset.',
+  '读保持寄存器 (0x03): 读写区, 按 UInt16/Int32/Float/ByteArray 解析, 地址填寄存器号。':
+    'Read holding registers (0x03): read/write area, parsed as UInt16/Int32/Float/ByteArray, address is register number.',
+  '读输入寄存器 (0x04): 只读区, 按 UInt16/Int32/Float 解析, 地址填寄存器号。':
+    'Read input registers (0x04): read-only area, parsed as UInt16/Int32/Float, address is register number.',
+  '写单个线圈 (0x05): 置单个 Bool 位。':
+    'Write single coil (0x05): set one Bool bit.',
+  '写多个线圈 (0x0F): 连续写多个 Bool 位。':
+    'Write multiple coils (0x0F): write consecutive Bool bits.',
+  '写单个保持寄存器 (0x06): 写一个 16 位寄存器。':
+    'Write single holding register (0x06): write one 16-bit register.',
+  '写多个保持寄存器 (0x10): 连续写多个寄存器 (如 Int32/Float/字节块)。':
+    'Write multiple holding registers (0x10): write consecutive registers (e.g. Int32/Float/byte block).',
+  '读位 (S7 0x03): 读取 DB/输入/输出/标志区的单个 Bool 位, 需 DBNumber/Area/字节偏移/位偏移。':
+    'Read bit (S7 0x03): read a single Bool bit in DB/input/output/flag area; requires DBNumber/Area/byte offset/bit offset.',
+  '读字 (0x04): 读取 2 字节 UInt16, 需 DBNumber/Area/字节偏移。':
+    'Read word (0x04): read 2-byte UInt16; requires DBNumber/Area/byte offset.',
+  '读双字 (0x06): 读取 4 字节 Int32, 需 DBNumber/Area/字节偏移。':
+    'Read dword (0x06): read 4-byte Int32; requires DBNumber/Area/byte offset.',
+  '读浮点 (0x08): 读取 4 字节 IEEE754 Float, 需 DBNumber/Area/字节偏移。':
+    'Read real (0x08): read 4-byte IEEE754 Float; requires DBNumber/Area/byte offset.',
+  '写位: 写单个 Bool 位, 需 DBNumber/Area/字节偏移/位偏移/WriteValue。':
+    'Write bit: write a single Bool bit; requires DBNumber/Area/byte offset/bit offset/WriteValue.',
+  '写字: 写 2 字节 UInt16, 需 DBNumber/Area/字节偏移/WriteValue。':
+    'Write word: write 2-byte UInt16; requires DBNumber/Area/byte offset/WriteValue.',
+  '写双字: 写 4 字节 Int32, 需 DBNumber/Area/字节偏移/WriteValue。':
+    'Write dword: write 4-byte Int32; requires DBNumber/Area/byte offset/WriteValue.',
+  '写浮点: 写 4 字节 IEEE754 Float, 需 DBNumber/Area/字节偏移/WriteValue。':
+    'Write real: write 4-byte IEEE754 Float; requires DBNumber/Area/byte offset/WriteValue.',
+  '读取机器人状态: 按固定命令请求, 返回原始字节 (JSON 文本), 无需地址。':
+    'Read robot status: fixed command request, returns raw bytes (JSON text), no address needed.',
+  '读取机器人位置: 按固定命令请求, 返回原始字节 (JSON 文本), 无需地址。':
+    'Read robot position: fixed command request, returns raw bytes (JSON text), no address needed.',
+  '读取电池电量: 按固定命令请求, 返回原始字节, 无需地址。':
+    'Read battery level: fixed command request, returns raw bytes, no address needed.',
+  '下发 JSON 指令 (只写): 通过 Body 变量发送原始 JSON 请求体。':
+    'Send JSON command (write-only): sends a raw JSON request body via the Body variable.',
+  '读 D 寄存器 (MC 3E 0x0401): 字元件, 1 字 = 2 字节, 按寄存器号换算字节地址。':
+    'Read D registers (MC 3E 0x0401): word device, 1 word = 2 bytes, register number converted to byte address.',
+  '读字区 (FINS 0x0101): 1 字 = 2 字节, 按字地址换算字节地址。':
+    'Read word area (FINS 0x0101): 1 word = 2 bytes, word address converted to byte address.',
+  '按偏移读取 (ADS Read): 按 IndexOffset 字节偏移读取指定长度。':
+    'Read by offset (ADS Read): read a given length at the IndexOffset byte offset.',
 }

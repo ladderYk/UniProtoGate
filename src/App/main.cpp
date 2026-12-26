@@ -1,14 +1,13 @@
-// src/App/main.cpp — MyProt V2 网关生产入口
-// 用法: MyProt.App.exe [--config <dir>] [--port N] [--bind <ipv4>]
-//       MyProt.App.exe --proto-init <lengthfield|fixed|serial> [--out <file>] [--force]
-//       MyProt.App.exe --validate <file.json|dir> [--json]
-//       MyProt.App.exe --version | --help
+// src/App/main.cpp — UniProtoGate 网关生产入口 (精简版)
+// 用法: UniProtoGate.exe [--config <dir>] [--port N] [--bind <ipv4>]
+//       UniProtoGate.exe --validate <file.json|dir> [--json]
+//       UniProtoGate.exe --version | --help
 //       (无参数默认 configs:8080, 仅环回监听)
-// E2E 测试序列已迁至 MyProt.E2E 独立工程 (2026-08-25)。
+// 精简版 (Lite): 内置协议只读; 不提供协议脚手架/仿真数据面/北向 MQTT/南向入站。
+// E2E 测试序列已迁至 UniProtoGate.E2E 独立工程。
 #include <cstdlib>
 #include <iostream>
 #include <iomanip>
-#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -37,20 +36,15 @@
 #include "MyProt/Polling/LatestValueStore.hpp"
 #include "MyProt/Service/ConfigStore.hpp"
 #include "MyProt/Service/ConfigDirectoryLoader.hpp"
-#include "MyProt/Service/ProtoTemplate.hpp"
 #include "MyProt/WebApi/WebApiServer.hpp"
-#include "MyProt/Simulation/SimulationServer.hpp"
-#include "MyProt/Northbound/MqttPublisher.hpp"
-#include "MyProt/Northbound/MqttProbeHub.hpp"
-#include "MyProt/Southbound/SouthboundManager.hpp"
 #include "RuntimeGlue.hpp"
 #include "HttpRouter.hpp"
-#include "MqttProbeApi.hpp"
+#include "VariablesApi.hpp"
 #include "ValidateCli.hpp"
 
 using namespace MyProt::App;
 // ══════════════════════════════════════════════════════════════════════
-//  生产启动模式: MyProt.App.exe --config <dir> [apiPort]
+//  生产启动模式: UniProtoGate.exe --config <dir> [apiPort]
 //  目录布局 (Config_Schema §1): <dir>/protocols/*.json + <dir>/tags.json
 // ══════════════════════════════════════════════════════════════════════
 
@@ -130,16 +124,21 @@ std::string TypedToText(const MyProt::Core::TypedValue& v) {
 
 } // namespace
 
-/// 日志环境接线: MYPROT_LOG_LEVEL=debug|info|warn|error 调级别;
-/// MYPROT_LOG_FILE=<path> 开启落盘轮转 (缺省 10MB × 3 份)
+/// 日志环境接线: UNIPROTOGATE_LOG_LEVEL=debug|info|warn|error 调级别;
+/// UNIPROTOGATE_LOG_FILE=<path> 开启落盘轮转 (缺省 10MB × 3 份); 旧 MYPROT_LOG_* 仍兼容
+std::string LogEnv(const char* name, const char* legacyName) {
+    std::string v = MyProt::Core::Platform::GetEnv(name);
+    if (v.empty()) v = MyProt::Core::Platform::GetEnv(legacyName);
+    return v;
+}
 void SetupLoggingFromEnv() {
-    const std::string lv = MyProt::Core::Platform::GetEnv("MYPROT_LOG_LEVEL");
+    const std::string lv = LogEnv("UNIPROTOGATE_LOG_LEVEL", "MYPROT_LOG_LEVEL");
     if (!lv.empty()) {
         if (lv == "debug") MyProt::Core::Logger::SetLevel(MyProt::Core::LogLevel::Debug);
         else if (lv == "warn") MyProt::Core::Logger::SetLevel(MyProt::Core::LogLevel::Warn);
         else if (lv == "error") MyProt::Core::Logger::SetLevel(MyProt::Core::LogLevel::Error);
     }
-    const std::string logFile = MyProt::Core::Platform::GetEnv("MYPROT_LOG_FILE");
+    const std::string logFile = LogEnv("UNIPROTOGATE_LOG_FILE", "MYPROT_LOG_FILE");
     if (!logFile.empty()) {
         MyProt::Core::Logger::SetFileSink(logFile);
     }
@@ -152,7 +151,7 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
     SetupLoggingFromEnv();
 
     LOG_INFO("App", "========================================");
-    LOG_INFO("App", "  MyProt V2 Gateway (production mode)");
+    LOG_INFO("App", "  UniProtoGate (lite) - protocol gateway");
     LOG_INFO("App", "  config dir : %s", configDir.c_str());
     LOG_INFO("App", "  api port   : %u", static_cast<unsigned>(apiPort));
     LOG_INFO("App", "========================================");
@@ -253,27 +252,6 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
     // 最新值快照 — 轮询回调写入, /api/data/latest 读取 (线程安全)
     MyProt::Polling::LatestValueStore latest;
 
-    // 北向 MQTT 发布器 — 独占线程, 由 ApplyRuntimeSync 按 server.json 启停
-    MyProt::Northbound::MqttPublisher mqttPublisher(latest);
-
-    // 南向入站 (MQTT 订阅 / TCP 监听) — 独占线程, 由 ApplyRuntimeSync 按 device.ingest 启停
-    MyProt::Southbound::SouthboundManager southbound(latest);
-
-    // 拉取可达性 → 设备生命周期 (KI-04): 失败 Degraded, 恢复 Connected。
-    // 仅纯 pull 设备生效 (同设备若还有轮询标签, 生命周期归轮询侧)。
-    southbound.SetHealthHandler(
-        [&gateway](const std::string& deviceId, bool healthy) {
-            std::shared_ptr<MyProt::Service::SessionContext> session =
-                gateway.GetChannelManager().GetSession(deviceId);
-            if (!session) return;
-            session->SetLifecycle(
-                healthy ? MyProt::Service::DeviceLifecycleState::Connected
-                        : MyProt::Service::DeviceLifecycleState::Degraded);
-        });
-
-    // 管理面 MQTT 观测会话 — 浏览器无法直连 1883, 由后端代连 broker 并回推 (独占 io 线程)
-    MyProt::Northbound::MqttProbeHub mqttProbe;
-
     // 轮询结果分发: 写实时快照 + 日志输出
     // CircuitOpen 期间把 Bad 标转译为 Uncertain + 保留上次值 (避免 UI 出现 Bad 抖动)
     MyProt::Polling::ResultDispatch resultDispatch =
@@ -327,9 +305,6 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
 
     // ── 4.5 运行时状态聚合 (AppContext — 新增接口所需状态统一在此挂接) ──
     // 配置真源: snapshotHolder (ApplyRuntimeSync 发布/整代替换)
-    SimServerMap sims;
-    std::vector<std::unique_ptr<MyProt::Simulation::SimulationServer> > simOwners;
-
     // 配置存储 (管理面) — 先于 ctx 构造以便纳入聚合
     MyProt::Service::ConfigStoreOptions storeOpts;
     storeOpts.configDir = configDir;
@@ -337,14 +312,11 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
 
     AppContext ctx = {
         &io, &gateway, &engine, startEngine,
-        &snapshotHolder,
-        &latest, &sims, &simOwners, &store,
-        &mqttPublisher, &southbound
+        &snapshotHolder, &latest, &store
     };
 
     // ── 5. 首次运行时装配 (仿真器 + 引擎; 与 reload 热重载同一入口) ──
-    // 首次装配失败同样 Fail-Fast (典型: 协议级仿真端口冲突) — 否则进程会带着
-    // 零仿真器继续运行, 用户只能从"端口没人监听"倒查配置。
+    // 首次装配失败同样 Fail-Fast — 配置非法时直接退出, 不带病运行。
     const MyProt::Core::VoidExpected firstSync =
         ApplyRuntimeSync(configDir, ctx, &std::cout);
     if (!firstSync.has_value()) {
@@ -389,9 +361,27 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
     MyProt::WebApi::WebApiServer server(apiCfg, store);
     // 构建能力: /health 暴露南向 TLS 是否编入 (App 是唯一同时看到 Transport 与管理面的层)
     server.SetTlsBuilt(MyProt::Transport::TlsSupportBuilt());
+    // 精简版: 协议定义只读 (PUT/DELETE /api/config/protocols/* 与回滚返回 403);
+    // 设备与标签仍可在管理面增删改。
+    server.SetProtocolsReadOnly(true);
+    // 采集变量维护模式 (方案 B 前后端分权): 环境变量 UNIPROTOGATE_VARIABLES_ONLY=1 时开启,
+    // 锁死整份 tags.json 的写入/删除/回滚, 现场使用者只能通过 /api/variables 维护采集变量。
+    // 默认关闭, 保持工程态完整编辑能力与既有 E2E 行为。
+    const std::string variablesOnlyEnv = MyProt::Core::Platform::GetEnv("UNIPROTOGATE_VARIABLES_ONLY");
+    const bool variablesOnly = (variablesOnlyEnv == "1" || variablesOnlyEnv == "true"
+                                || variablesOnlyEnv == "TRUE" || variablesOnlyEnv == "yes");
+    server.SetVariablesOnlyMode(variablesOnly);
+    if (variablesOnly) {
+        LOG_INFO("WebApi", "采集变量维护模式已开启: 仅 /api/variables 可写 tags 数组, 工程态字段只读");
+    }
     // 扩展路由注册 — 一域一行; 新增接口 = 实现 handler(ctx, req) + 此处 Add 一行
     // (注册顺序即匹配优先级: "/api/data/write" 须先于 "/api/data")
     HttpRouter extRoutes;
+    // 采集变量维护端点 (GET/PUT /api/variables): 仅替换 tags.json 的 tags 数组
+    extRoutes.Add("/api/variables",
+        [](const AppContext& c, const HttpRequest& r) {
+            return HandleVariablesApi(c, r);
+        });
     extRoutes.Add("/api/data/write",
         [](const AppContext& c, const HttpRequest& r) {
             return HandleWriteApi(c, r);
@@ -400,36 +390,10 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
         [](const AppContext& c, const HttpRequest& r) {
             return HandleDataApi(r, *c.latest);
         });
-    extRoutes.Add("/api/sim",
-        [](const AppContext& c, const HttpRequest& r) {
-            return HandleSimApi(r, *c.sims);
-        });
     // 只读校验 (webui 保存前自检 / 保存被拒后取结构化原因)
     extRoutes.Add("/api/validate",
         [](const AppContext& c, const HttpRequest& r) {
             return HandleValidateApi(*c.store, r);
-        });
-    // 响应解析预览: 响应字节 + 操作 + 标签式参数 → 解析值 (不落盘/不重载, 与网关同一解析器)
-    //   注册须在 "/api/preview" 之前: 路由为前缀匹配, 后者会吞掉子路径
-    extRoutes.Add("/api/preview/response",
-        [](const AppContext& c, const HttpRequest& r) {
-            return HandleResponsePreviewApi(*c.store, r);
-        });
-    // 试拉取: 复用 pull 链路的 HTTP 客户端与映射器, 发一次真实请求 (不落盘/不重载)
-    //   同样须在 "/api/preview" 之前注册
-    extRoutes.Add("/api/preview/pull",
-        [](const AppContext& c, const HttpRequest& r) {
-            return HandlePullPreviewApi(*c.store, r);
-        });
-    // 试渲染预览: 协议 JSON + 操作 + 变量 → 请求字节 (不落盘/不重载, 与网关同一渲染管线)
-    extRoutes.Add("/api/preview",
-        [](const AppContext& c, const HttpRequest& r) {
-            return HandlePreviewApi(*c.store, r);
-        });
-    // MQTT 观测会话 (测试面板): 后端代连 broker, 经 /api/mqtt/stream 回推事件
-    extRoutes.Add("/api/mqtt/probe",
-        [&mqttProbe](const AppContext&, const HttpRequest& r) {
-            return HandleMqttProbeApi(mqttProbe, r);
         });
     server.SetExtHandler([&ctx, &extRoutes](
                 const std::string& m, const std::string& p,
@@ -445,11 +409,6 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
     server.SetStreamRoute("/api/data/stream", 3000,
         [&latest](const std::string& p) {
             return BuildLatestJson(latest, QueryParam(p, "device"));
-        });
-    // 第二条事件流: GET /api/mqtt/stream?sid=X — 200ms 批量拉取观测会话事件
-    server.SetEventStreamRoute("/api/mqtt/stream", 200,
-        [&mqttProbe](const std::string& p) {
-            return BuildMqttProbeStream(mqttProbe, p);
         });
     std::string serverError;
     std::atomic<bool> serverDone(false);
@@ -480,7 +439,6 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
     }
 
     LOG_INFO("App", "正在停止...");
-    mqttPublisher.Stop();   // 先停北向发布 — 不再向后端 broker 推送
     engine.Stop();          // 停轮询 — 不再产生新的 io 工作
     server.Stop();          // 停管理面 — 拒绝新请求
     // 排空 io: 在途写路径的 io.post 必须被执行, 否则 WebApi 线程会空等写超时
@@ -495,11 +453,7 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
         }
     }
     serverThread.join();
-    mqttProbe.StopAll();   // 关闭观测会话的外连, 释放 broker 连接
     gateway.Shutdown();
-    for (std::size_t i = 0; i < simOwners.size(); ++i) {
-        simOwners[i]->Stop();
-    }
     int exitCode = serverError.empty() ? 0 : 3;
 #ifdef _WIN32
     // Windows 控制台双击启动时保留窗口，便于查看退出原因；Linux 服务/CI 不阻塞
@@ -513,69 +467,12 @@ int RunProduction(const std::string& configDir, uint16_t apiPort,
     return exitCode;
 }
 
-// ── P0: 协议脚手架 (--proto-init) ──────────────────────────────
-// 只把内置模板写成文件, 不加载配置也不启动网关。模板正文在
-// MyProt::Service::ProtoTemplate (Service.Tests 逐份走真实校验器, 模板失效先在测试里暴露)。
-// 提示信息统一写 stdout: PowerShell 5.1 用 OEM 代码页回读原生 stderr,
-//   UTF-8 中文会变乱码 (成功/失败都是给人看的, 可读性优先).
-int RunProtoInit(const std::string& kind, const std::string& outPath, bool force) {
-    MyProt::Core::Platform::EnableUtf8Console();
-
-    const MyProt::Service::ProtoTemplate* tpl =
-        MyProt::Service::FindProtoTemplate(kind);
-    if (tpl == 0) {
-        const std::vector<MyProt::Service::ProtoTemplate>& all =
-            MyProt::Service::ListProtoTemplates();
-        std::cout << "--proto-init 未知模板: \"" << kind << "\"\n可选模板:\n";
-        for (size_t i = 0; i < all.size(); ++i) {
-            std::cout << "  " << all[i].kind << "\t" << all[i].summary << "\n";
-        }
-        return 2;
-    }
-
-    const std::string path = outPath.empty()
-        ? MyProt::Core::Platform::JoinPath("configs/protocols", tpl->protocolName + ".json")
-        : outPath;
-    const std::string abs = MyProt::Core::Platform::NormalizePath(path);
-    if (!force && MyProt::Core::Platform::FileExists(abs)) {
-        std::cout << "目标已存在: " << abs << "\n(如需覆盖请加 --force)\n";
-        return 2;
-    }
-    const std::size_t slash = abs.find_last_of("/\\");
-    if (slash != std::string::npos && slash > 0) {
-        MyProt::Core::Platform::EnsureDirectory(abs.substr(0, slash));
-    }
-    std::ofstream out(abs.c_str(), std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-        std::cout << "无法写入: " << abs << "\n";
-        return 2;
-    }
-    out << tpl->json << "\n";
-    out.close();
-    if (!out.good()) {
-        std::cout << "写入失败: " << abs << "\n";
-        return 2;
-    }
-
-    std::cout << "已生成协议模板: " << abs << "\n"
-              << "下一步:\n"
-              << "  1. 按设备手册替换 requestTemplate 与 responseParser 的字节/判定\n"
-              << "  2. 在 configs/tags.json 的 devices[] 增加:"
-              << " {\"id\":\"<设备>\",\"protocol\":\"" << tpl->protocolName
-              << "\",\"connection\":{\"host\":\"<ip>\",\"port\":<端口>}}\n"
-              << "  3. 同型号设备仅站号/节点号不同时, 写在 devices[].variables"
-              << " (如 \"UnitID\": 3), 不要复制协议文件\n"
-              << "  4. 在 tags[] 增加标签, operation=\"" << tpl->exampleOperation
-              << "\", variables 写 StartByteAddress / ByteCount\n"
-              << "文档: docs/protocols/README.md (5 分钟最小协议)\n";
-    return 0;
-}
-
 // ── 发布信息 (--version / --help) ────────────────────────────
 // 版本来自 Core/Version.hpp (单一事实源); TLS 能力由 Transport 在编译期决定。
 void PrintVersion() {
     MyProt::Core::Platform::EnableUtf8Console();
-    std::cout << "MyProt " << MyProt::Core::VersionString() << "\n";
+    std::cout << "UniProtoGate " << MyProt::Core::VersionString()
+              << " (lite)\n";
 #if defined(_MSC_VER)
     std::cout << "  compiler: MSVC " << _MSC_VER << "\n";
 #elif defined(__clang__)
@@ -603,19 +500,19 @@ void PrintVersion() {
 void PrintUsage() {
     MyProt::Core::Platform::EnableUtf8Console();
     std::cout
-        << "MyProt " << MyProt::Core::VersionString()
-        << " - config-driven protocol gateway\n\n"
+        << "UniProtoGate " << MyProt::Core::VersionString()
+        << " (lite) - config-driven protocol gateway\n\n"
         << "Usage:\n"
-        << "  MyProt.App.exe [--config <dir>] [--port <n>] [--bind <ipv4>]\n"
-        << "  MyProt.App.exe --validate <file.json|dir> [--json]\n"
-        << "  MyProt.App.exe --proto-init [lengthfield|fixed|serial] [--out <file>] [--force]\n"
-        << "  MyProt.App.exe --version | --help\n\n"
+        << "  UniProtoGate.exe [--config <dir>] [--port <n>] [--bind <ipv4>]\n"
+        << "  UniProtoGate.exe --validate <file.json|dir> [--json]\n"
+        << "  UniProtoGate.exe --version | --help\n\n"
         << "Options:\n"
         << "  --config <dir>  configuration directory (default: configs)\n"
         << "  --port <n>      management API port (default: 8080)\n"
         << "  --bind <ipv4>   management API bind address (default: webApi.bindAddress or 127.0.0.1)\n"
         << "  --version, -v   print version and build capabilities, then exit\n"
         << "  --help, -h      print this help, then exit\n\n"
+        << "Built-in protocols are read-only in this edition; devices and tags remain editable.\n"
         << "The management API is loopback-only by default (ADR-0008).\n"
         << "Docs: docs/README.md\n";
 }
@@ -625,13 +522,9 @@ int main(int argc, char* argv[]) {
     std::string dir = "configs";
     std::string bindAddr;
     unsigned long portArg = 8080;
-    std::string protoInitKind;
-    std::string protoInitOut;
     std::string validateTarget;
-    bool protoInit = false;
     bool validate = false;
     bool validateJson = false;
-    bool force = false;
     bool showVersion = false;
     bool showHelp = false;
     for (int i = 1; i < argc; ++i) {
@@ -642,18 +535,11 @@ int main(int argc, char* argv[]) {
             portArg = std::strtoul(argv[++i], 0, 10);
         } else if (a == "--bind" && i + 1 < argc) {
             bindAddr = argv[++i];
-        } else if (a == "--proto-init") {
-            protoInit = true;
-            if (i + 1 < argc && argv[i + 1][0] != '-') protoInitKind = argv[++i];
         } else if (a == "--validate") {
             validate = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') validateTarget = argv[++i];
         } else if (a == "--json") {
             validateJson = true;
-        } else if (a == "--out" && i + 1 < argc) {
-            protoInitOut = argv[++i];
-        } else if (a == "--force") {
-            force = true;
         } else if (a == "--version" || a == "-v") {
             showVersion = true;
         } else if (a == "--help" || a == "-h" || a == "/?") {
@@ -665,8 +551,7 @@ int main(int argc, char* argv[]) {
     // 发布信息优先于一切子命令: 不读配置、不建通道、不占端口
     if (showHelp) { PrintUsage(); return 0; }
     if (showVersion) { PrintVersion(); return 0; }
-    // 脚手架 / 校验都是独立子命令: 只读写文件, 不启动网关
-    if (protoInit) return RunProtoInit(protoInitKind, protoInitOut, force);
+    // 校验是独立子命令: 只读文件, 不启动网关
     if (validate) return RunValidate(validateTarget, validateJson);
 
     const uint16_t port = (portArg > 0 && portArg < 65536)

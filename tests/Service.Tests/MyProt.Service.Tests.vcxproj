@@ -149,11 +149,8 @@
     <ClCompile Include="SchemaDefaultsTests.cpp" />
     <ClCompile Include="ValidationIssueTests.cpp" />
     <ClCompile Include="FramingSpecTests.cpp" />
-    <ClCompile Include="ProtoTemplateTests.cpp" />
     <ClCompile Include="DerivedExprTests.cpp" />
     <ClCompile Include="ConfigCommentTests.cpp" />
-    <ClCompile Include="TrialPreviewTests.cpp" />
-    <ClCompile Include="ResponsePreviewTests.cpp" />
     <ClCompile Include="SessionContextTests.cpp" />
     <ClCompile Include="OperationProfileTests.cpp" />
     <ClCompile Include="..\..\src\Service\src\SchemaRegistry.cpp" />

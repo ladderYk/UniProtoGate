@@ -1,10 +1,10 @@
 // 运行状态聚合 — 侧栏状态条 / 总览页 / 实时监控共用一份快照
 // 设计: 模块级单例 (多个组件同时使用不会重复请求);
-//       数值快照 + 仿真器状态每 5s 刷新, 标签/协议配置仅在启动与显式刷新时拉取;
+//       数值快照每 5s 刷新, 标签/协议配置仅在启动与显式刷新时拉取;
 //       页面隐藏 (document.hidden) 时暂停, 回到前台立即补一次;
 //       SSE 推送期间由推送喂同一份 rows, REST 快照轮询自动让位 (见 holdValuePolling)。
 import { reactive, computed } from 'vue'
-import { listConfigs, getConfig, latestValues, simStatus } from '../api'
+import { listConfigs, getConfig, latestValues } from '../api'
 import { parseConfigJson } from '../jsonText'
 
 const POLL_MS = 5000
@@ -19,8 +19,7 @@ const state = reactive({
   tagConfigName: '',       // tags 配置文件名称 (通常为 tags)
   devices: [],             // [{ id, protocol, host, port }]
   tags: [],                // [{ name, deviceId, label, unit }]
-  rows: [],                // 最新值快照 [{ name, device, value, quality, timestamp, changed }]
-  simulators: []           // [{ protocol, listenPort, registerCount }]
+  rows: []                 // 最新值快照 [{ name, device, value, quality, timestamp, changed }]
 })
 
 let timer = null
@@ -170,16 +169,7 @@ export function releaseValuePolling() {
   if (pollHolders === 0 && state.started) refreshValues()
 }
 
-async function loadSims() {
-  try {
-    const st = await simStatus()
-    state.simulators = st.simulators || []
-  } catch (_) {
-    state.simulators = []
-  }
-}
-
-/// 全量刷新: 配置 + 数值 + 仿真器 (总览页「刷新」/ 首次进入)
+/// 全量刷新: 配置 + 数值 (总览页「刷新」/ 首次进入)
 /// 并发调用复用同一批次 — 后端默认 5 rps, 首屏重复拉取会触发 429
 export function refreshAll() {
   if (refreshPromise) return refreshPromise
@@ -187,7 +177,7 @@ export function refreshAll() {
   refreshPromise = (async () => {
     try {
       await loadConfig()
-      await Promise.all([loadValues(), loadSims()])
+      await loadValues()
     } finally {
       state.loading = false
       refreshPromise = null
@@ -198,7 +188,7 @@ export function refreshAll() {
 
 /// 仅刷新运行数值 (轮询与实时监控用)
 export async function refreshValues() {
-  await Promise.all([loadValues(), loadSims()])
+  await loadValues()
 }
 
 export function recordReload(ok, msg) {

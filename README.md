@@ -1,294 +1,204 @@
-# MyProt — Config-Driven Protocol Gateway
+# UniProtoGate — Lite Protocol Gateway
 
-**English** | [简体中文](README.zh.md)
+[简体中文](README.zh.md) | **English**
 
-📖 Docs: [English](docs/en/README.md) · [中文](docs/README.md) ｜ Contributing: [Guide](CONTRIBUTING.en.md) · [参与贡献](CONTRIBUTING.md)
+UniProtoGate is the **lite edition** of [MyProt](../MyProt-master). It keeps the config-driven multi-protocol, multi-device acquisition core, ships six built-in protocol definitions as **read-only**, and drops northbound MQTT, southbound ingest, the in-process simulator and trial rendering.
 
-A **pure config-driven industrial protocol gateway** in C++11. Every communication behavior is defined by JSON configuration files — the engine only interprets and executes, with zero protocol-specific hardcoding. Loading a different JSON config adds support for Modbus TCP, Siemens S7, SEER, or any binary/text protocol: **"definition is execution"**.
-
-> Design docs (architecture, modules, ADRs) live in [docs/en/README.md](docs/en/README.md) — an English mirror of the authoritative Chinese docs; architecture, all 12 module deep-dives, the protocol tutorials and the config schema are translated, while the ADRs and ROADMAP are still Chinese-only (marked *zh* in the index).
-> The first-generation prototype is archived under [archive/MyProtCpp/](archive/MyProtCpp/) and no longer maintained.
+The target workflow is deliberately small: **pick a protocol -> configure devices and tags -> watch live data**.
 
 ---
 
-## Project Layout
+## Kept vs. removed
+
+### Kept
+
+| Capability | Notes |
+|------------|-------|
+| Config-driven protocol engine | Request templates, variable pools and derived expressions; C++11; protocols described in JSON |
+| Six built-in protocols | `mitsubishi-mc-3e`, `modbus-tcp`, `omron-fins-tcp`, `s7-1200`, `seer`, `twincat-ads` |
+| Multi-device polling | `devices` in `configs/tags.json`; grouped polling and connection pooling |
+| Tags and writes | Read/write operations, `readBack`, quality codes and a latest-value cache |
+| Live monitoring | WebUI live values, quality and timestamps over SSE |
+| Config management | Create/update/delete devices and tags, backups, rollback and hot reload |
+| Deep validation | Schema + semantic + trial-render validation blocks bad configs before saving |
+| Management security | Token auth, rate limiting, crash diagnostics (management plane is plaintext HTTP; southbound device channels support optional TLS) |
+| Observability | Structured logs, `/metrics` (Prometheus), `/health` |
+
+### Removed
+
+| Removed | Why |
+|---------|-----|
+| Northbound MQTT publishing | The lite edition is a local acquisition console, not an upstream integration node |
+| Southbound MQTT / TCP / HTTP pull | The only data source is gateway-initiated polling |
+| Protocol simulator (product runtime) | No need to synthesize slaves inside the gateway; E2E still links the `Simulation` library |
+| Trial render / response preview API | Protocol authoring tools, removed together with protocol writes |
+| MQTT probe panel | Depends on northbound MQTT |
+| Protocol create / update / delete / restore | Built-in protocols ship with the release and are read-only at runtime |
+
+> `src/Simulation` remains in the tree but is linked **only by the E2E runner**; it is not part of `UniProtoGate.exe`.
+
+---
+
+## Quick start
+
+### Build
+
+Requires Visual Studio 2015 (v140, C++11) and Windows SDK 8.1+.
+
+```bat
+scripts\build.bat Release x64
+```
+
+Outputs:
 
 ```
-MyProt-master/
-├── MyProt.sln          # Visual Studio solution (main build entry on Windows)
-├── CMakeLists.txt      # Linux/CI build entry (same source tree, no VS changes)
+build\Release\x64\bin\UniProtoGate.exe
+build\Release\x64\bin\tests\MyProt.*.Tests.exe
+build\Release\x64\bin\MyProt.E2E.exe
+```
+
+> Library and test projects plus the C++ namespace keep the `MyProt` prefix to stay mergeable with upstream. The shipped product is `UniProtoGate.exe`.
+
+### Run
+
+```bat
+build\Release\x64\bin\UniProtoGate.exe --config configs --port 8080
+```
+
+- No arguments: uses `configs/` in the current directory and binds the management plane to `127.0.0.1:8080`
+- `--config <dir>`: config directory (prefer an ASCII-only path, see limitations)
+- `--port N`: management port
+- `--bind <ipv4>`: management bind address (default `127.0.0.1`, loopback only; remote access requires `0.0.0.0` plus auth)
+- `--version` / `--help`: release string and usage
+
+Open `http://127.0.0.1:8080` for the management console.
+
+### Read-only protocol contract
+
+At startup the gateway calls `SetProtocolsReadOnly(true)` and advertises the edition on `/health`:
+
+```json
+{"status":"ok","version":"2.1.0-rc.1","authRequired":false,"tls":false,
+ "edition":"lite","protocolsReadOnly":true,"variablesOnly":false}
+```
+
+| Request | Result |
+|---------|--------|
+| `GET /api/config/protocols` | 200 |
+| `GET /api/config/protocols/<name>` | 200 |
+| `PUT /api/config/protocols/<name>` | **403** |
+| `DELETE /api/config/protocols/<name>` | **403** |
+| `POST /api/config/protocols/<name>/backups/<tag>/restore` | **403** |
+| `PUT/DELETE /api/config/tags/<name>` | 200 (devices and tags stay editable) |
+
+The WebUI turns the protocol page into a **read-only JSON viewer** after reading `/health`: create, delete, save and rollback controls are hidden and the editor shows "Read-only - built-in protocols cannot be modified". The server-side 403 is the final guard, so direct API calls cannot bypass the UI either.
+
+---
+
+## Layout
+
+```
+UniProtoGate/
+├── UniProtoGate.sln          # Windows build entry
+├── CMakeLists.txt            # Linux / CI build entry
 ├── src/
-│   ├── Core/           # Expected<T,E>/Optional/ByteView/ByteOrder value types + config POCOs
-│   ├── Transport/      # IChannel abstraction + TCP/TLS/serial channels, LengthField/Silence framing
-│   ├── Engine/         # RequestBuilder / ResponseParser / MiniExpression / AutoComputeProvider (type conversion lives in ResponseParser::Parse)
-│   ├── Service/        # Config store, deep validation, directory loading, session circuit breaker
-│   ├── Gateway/        # ProtocolGateway facade, ChannelManager pool, TagReader, TagGrouper
-│   ├── Polling/        # Grouped polling engine, latest-value cache (results go straight to consumers)
-│   ├── Northbound/     # MQTT publication of the live snapshot (codec / session / client)
-│   ├── Southbound/     # Inbound adapters: MQTT subscribe / TCP ingest / HTTP pull + payload mapping
-│   ├── WebApi/         # REST management plane (auth middleware)
-│   ├── Simulation/     # Config-driven protocol simulator (response synthesis, template matching)
-│   └── App/            # main.cpp entry + RuntimeGlue shared by production and tests
-├── tests/              # Unit test projects (Core/Engine/Transport/Service/Northbound/Southbound)
-├── src/Tests/          # MyProt.E2E — end-to-end tests as a separate process
-├── configs/            # Runtime config: protocols/*.json + tags.json
-├── configs_pull_demo/  # Runnable southbound HTTP pull demo (protocols + tags.json)
-├── scripts/            # Build & environment scripts
-├── third_party/        # asio (VS2015-compatible build) and other third-party libraries
-├── docs/               # Design docs, module references, ADRs
-└── archive/            # Archived: first-gen prototype (MyProtCpp), legacy protocol samples
+│   ├── Core/                 # Expected<T,E>, config POCOs, logging, metrics
+│   ├── Transport/            # IChannel, TCP/TLS/serial, framing
+│   ├── Engine/               # request builder, response parser, expressions
+│   ├── Service/              # config store, deep validation, directory loading
+│   ├── Gateway/              # gateway facade, channel pool, read/write services
+│   ├── Polling/              # grouped polling and latest-value cache
+│   ├── WebApi/               # REST management plane (with the read-only switch)
+│   ├── Simulation/           # simulator library used by E2E only
+│   └── App/                  # UniProtoGate entry point + RuntimeGlue
+├── configs/
+│   ├── protocols/*.json      # six built-in protocols (read-only)
+│   └── tags.json             # devices, tags, WebApi and resilience settings
+├── webui/                    # Vue 3 + Element Plus console
+├── scripts/                  # build, CI, smoke, packaging
+├── docs/                     # design docs (upstream full-edition chapters kept for reference)
+└── UPSTREAM.md               # upstream sync and drift policy
 ```
 
 ---
 
-## Quick Start
-
-### Requirements
-
-- Visual Studio 2015 or newer (v140 toolset, C++11)
-- Windows SDK 8.1+
-
-### Build & Run
-
-1. Open `MyProt.sln` in Visual Studio, build the full solution for Debug/Release × x64
-2. Run `build\Debug\x64\bin\MyProt.App.exe`
-   - No arguments = start the gateway with the default `configs/` directory (Web API on port 8080)
-   - `--config <dir>` selects a config directory; `--port N` sets the Web API port
-   - `--version` prints the release string, compiler and TLS capability; `--help` lists every mode
-3. Run end-to-end tests: execute `MyProt.E2E.exe` from the same directory
-4. One-shot regression gate (Release x64 build + 6 unit test suites + E2E; any failure exits non-zero — see [ADR-0013](docs/adr/0013-infrastructure-admission.md)):
-   ```bat
-   powershell -ExecutionPolicy Bypass -File scripts\ci.ps1
-   ```
-5. Continuous integration: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs three lanes on every push/PR — Linux (CMake + GCC: 6 unit suites + E2E), Windows (MSBuild with `PlatformToolset=v143` + `scripts\ci.ps1`), and WebUI (Vitest + Vite build). The local gate above still covers the WebUI smoke, which needs Edge.
-
-### Windows Release Package
+## Regression and packaging
 
 ```powershell
-# Release x64 + 6 unit suites + E2E, then stage and zip
+# Full gate: build + 4 unit suites + E2E + WebUI tests/build + read-only API smoke
+powershell -ExecutionPolicy Bypass -File scripts\ci.ps1
+
+# Contract smoke only (requires a built binary)
+powershell -ExecutionPolicy Bypass -File scripts\smoke.ps1
+
+# dist\UniProtoGate-<version>-Windows-x64.zip + .sha256
 powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
-
-# reuse an existing build and skip the regression (fast iteration on the zip layout)
-powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -SkipBuild -SkipTests
 ```
 
-The script reads the version from `src/Core/include/MyProt/Core/Version.hpp` — the single
-source of truth shared with CMake, so the binary, `--version`, `/health` and the archive
-name never drift. It stages `bin\`, `configs\`, `webui\dist\`, `README.md` and `LICENSE`
-into `dist\MyProt-<version>-Windows-<platform>\`, smoke-tests the staged
-exe with `--version`, then writes the zip and its SHA-256:
-
-- `dist\MyProt-<version>-Windows-x64\` — runnable layout (start from this folder)
-- `dist\MyProt-<version>-Windows-x64.zip` + `.sha256`
-
-The packaged binary starts from any directory: a relative `--config` is looked up in the
-current directory, the executable directory, then its parent. `GET /health` reports the
-same `version` plus the build's `tls` capability. The script never commits, tags or pushes.
-
-Target machines need the **Visual C++ 2015-2022 Redistributable** (x64 or x86) because the
-v140 Release build links the CRT dynamically (`/MD`); a machine with VS2015 already has it.
-The script prints a note when `msvcp140.dll` / `vcruntime140.dll` are not shipped alongside
-the exe.
-
-### Linux
-
-The same sources build with CMake; `MyProt.sln` stays untouched. Requirements:
-
-- GCC or Clang with C++11 support
-- CMake 3.13+, GNU Make, POSIX threads
-
-```bash
-cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
-cmake --build build-linux -j
-
-# 6 unit suites + E2E (exit code 0 = all green)
-ctest --test-dir build-linux --output-on-failure
-```
-
-Binaries are written to `bin/<Config>/` (e.g. `bin/Release/MyProt.App`). Relative paths
-are resolved against the current directory first, then fall back to the executable
-directory and its parent, so the program can start from any directory:
-
-```bash
-./bin/Release/MyProt.App --config configs --port 8080
-```
-
-Package a release (bundles `configs/` and `webui/dist/`):
-
-```bash
-./scripts/package-linux.sh
-```
-
-Artifacts:
-
-- `dist/` — runnable layout: `bin/MyProt.App`, `configs/`, `webui/dist/`
-- `build-linux-package/package/MyProt-<version>-Linux-<arch>.tar.gz` — release tarball
-
-After extracting, the program can start from any directory: a relative `--config` is
-looked up in the current directory, the executable directory, then its parent;
-`webRoot=webui/dist` also falls back to `<configDir>/../webui/dist`.
-
-```bash
-./bin/MyProt.App --port 8080                # package root
-/opt/myprot/bin/MyProt.App --port 8080      # any directory
-```
-
-The management plane listens on 127.0.0.1 by default. To allow external access:
-
-```bash
-./bin/MyProt.App --port 8080 --bind 0.0.0.0
-```
-
-Or edit `configs/tags.json` (`webApi` is part of the root config, not `server.json`):
-
-```json
-"webApi": { "bindAddress": "0.0.0.0" }
-```
-
-Then open `http://<device-ip>:8080/`. For non-loopback binding, enable authentication:
-
-```json
-"webApi": { "bindAddress": "0.0.0.0", "requireAuth": true }
-```
-
-and set `export MYPROT_API_TOKEN=<token>`; otherwise write/config endpoints are exposed
-without authentication.
-
-### ARM64 (aarch64)
-
-Cross-compile on an x86_64 host (Ubuntu/Debian):
-
-```bash
-sudo apt install g++-aarch64-linux-gnu
-./scripts/package-linux-arm64.sh
-```
-
-Artifacts: `dist-aarch64/` and
-`build-linux-aarch64-package/package/MyProt-2.1.0-rc.1-Linux-aarch64.tar.gz`.
-
-Statically linked by default, so the target glibc version does not matter.
-For a dynamic build:
-
-```bash
-LINKER_FLAGS= ./scripts/package-linux-arm64.sh
-```
-
-### ARMv7 (32-bit ARM, armv7l)
-
-Cross-compile on an x86_64 host:
-
-```bash
-sudo apt install g++-arm-linux-gnueabihf
-./scripts/package-linux-armv7.sh
-```
-
-Artifacts: `dist-armv7/` and
-`build-linux-armv7-package/package/MyProt-2.1.0-rc.1-Linux-armv7l.tar.gz`.
-
-Statically linked by default (~3.2 MB), runs directly on Debian 11/12,
-Raspberry Pi OS and other armv7 systems.
-
-Alternatively, build natively on the target machine:
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMYPROT_BUILD_TESTS=OFF
-cmake --build build -j
-cmake --install build --prefix dist
-```
-
-Southbound TLS ([ADR-0024](docs/adr/0024-southbound-tls.md)) needs OpenSSL development
-headers (`libssl-dev` on Linux, OpenSSL-Win64 or a vendored `third_party/openssl` on
-Windows). When they are missing, `TlsChannel` and `https://` pull compile to a
-`NotImplemented` stub and every other feature still builds; pass
-`-DMYPROT_WITH_TLS=OFF` to skip the probe explicitly.
-
-Platform differences are isolated in two places: `src/Core/include/MyProt/Core/Platform.hpp`
-(environment variables, console code page, file/directory operations) and
-`src/App/CrashDiagnostics.cpp` (SEH + dbghelp on Windows, POSIX signals + `backtrace` on Linux).
-
-### Simulation Testing
-
-```bash
-# Terminal 1: start the protocol simulator slave (built together with the App)
-MyProt.App.exe --config configs_write_test
-
-# Terminal 2: exercise the write path through the Web API
-# See docs/en/architecture/06_Extension_and_Simulation.md
-```
+Current baseline: 4 unit suites green, E2E `356 passed, 0 failed`, WebUI `57 passed`, 9 API smoke checks green.
 
 ---
 
-## Core Capabilities
+## Variables-only mode (field-operator separation)
 
-| Capability | Description |
-|------|------|
-| **Request building** | Fixed hex, variable placeholders, built-in functions (auto-increment IDs, length computation, string templates `${...}`) |
-| **Channel abstraction** | Unified TCP/TLS/serial, LengthField / Fixed framing modes |
-| **Response validation** | Expression checks (e.g. `resp[7] == 0x03`) via a recursive-descent evaluator |
-| **Data extraction** | Dynamic segment extraction with four byte orders (ABCD/DCBA/CDAB/BADC) and type conversion |
-| **Concurrency control** | Per-device connection pool + session circuit breaker (Closed/Open/HalfOpen), timeout-retry time budget |
-| **Northbound** | MQTT 3.1.1 publication of the live snapshot (codec / session / client, QoS0/1, keep-alive and reconnect) |
-| **Southbound ingest** | Device-initiated push over MQTT subscription or TCP listen (`device.ingest`, `source=push`), with JSON payload → tag mapping |
-| **Southbound pull** | The gateway polls a device REST API (`device.pull`, `source=pull`): GET/POST over HTTP or HTTPS (TLS 1.2+, optional mTLS), chunked, keep-alive reuse, exponential backoff, pull metrics and lifecycle; one-click trial pull in the WebUI |
-| **Management plane** | REST API with config hot-reload, structured validate / trial-render / trial-pull endpoints, metrics, token auth |
+For deployments where field operators should only maintain acquisition tags, enable it via an environment variable:
 
-Single source of truth for the config schema: [docs/en/Config_Schema.md](docs/en/Config_Schema.md).
-
-## How It Works
-
-At startup the system loads its configuration; at runtime the engine **interprets** templates — every communication behavior comes from `configs/*.json`, with zero protocol hardcoding in the engine ("definition is execution"):
-
-```mermaid
-%%{init: {'theme': 'base', 'themeVariables': {'primaryTextColor': '#1B1B1B', 'lineColor': '#5B6B8C'}}}%%
-flowchart LR
-    ROOT(["MyProt How It Works"]) --> A["1. Config Loading<br/>3 JSON kinds → deep validation<br/>Fail-Fast · hot reload"]
-    ROOT --> B["2. Gateway Engine<br/>connection pool · reconnect · breaker<br/>TagGrouper request merging"]
-    ROOT --> C["3. Request Building<br/>template rendering Xn/XnLE<br/>auto-increment / derived length / CRC"]
-    ROOT --> D["4. Response Parsing<br/>validCondition expressions<br/>4 byte orders · converters chain"]
-    ROOT --> E["5. Polling Data Flow<br/>grouped periodic polling<br/>latest-value cache → /latest · SSE"]
-    ROOT --> F["6. Threading Model<br/>single io_context, serialized handlers<br/>WebApi thread via io.post"]
-    ROOT --> G["7. Management Plane<br/>REST hot-reload · token auth<br/>rate limiting · Vue3 WebUI"]
-    ROOT --> H["8. Simulation & Gates<br/>config-driven protocol simulator<br/>297 E2E assertions · ci.ps1"]
-    classDef step fill:#F5F7FB,stroke:#5B6B8C,color:#1B1B1B;
-    class A,B,C,D,E,F,G,H step;
-    classDef root fill:#1B4DDB,stroke:#1B4DDB,color:#ffffff;
-    class ROOT root
+```bat
+set UNIPROTOGATE_VARIABLES_ONLY=1
+build\Release\x64\bin\UniProtoGate.exe --config configs --port 8080
 ```
 
-> Threading and data-flow details: [docs/en/architecture/03_Threading_and_DataFlow.md](docs/en/architecture/03_Threading_and_DataFlow.md); config grammar: [docs/en/Config_Schema.md](docs/en/Config_Schema.md).
+When enabled, `/health` reports `"variablesOnly":true` and responsibilities split between engineering and field operation:
+
+| Area | Engineering (default, off) | Variables-only (on) |
+|------|----------------------------|---------------------|
+| Built-in protocols | Read-only (403) | Read-only (403) |
+| `devices` / `resilience` / `webApi` | Editable | **Locked** — PUT/DELETE/restore of the whole `tags.json` return 403 |
+| Acquisition `tags` | Edited via `tags.json` | Only via `PUT /api/variables` (replaces the `tags` array) |
+| WebUI | Overview / Live / Config (protocols + devices & tags) | Overview / Live / **Acquisition Tags** (point-type presets, add/edit/delete; advanced mode hidden) |
+
+- `GET /api/variables` returns `{devices, tags}` (devices are read-only for selection); `PUT /api/variables` accepts `{"tags":[...]}`, reads the current `tags.json`, **replaces only the `tags` array**, keeps all other fields intact, and reuses `ConfigStore::Save` (validate → backup → atomic write → hot reload, auto-rollback on failure).
+- The WebUI "Acquisition Tags" page provides **point-type presets** per device protocol (e.g. Modbus holding register UInt16, S7 DB word, SEER robot status): operators fill device, point type, tag name, address and scan rate, and the preset derives `operation` / `variables` / `finalType` / `coalesce`. Selecting a device or point type shows protocol/point hints plus a live preview of the generated fields.
+- In engineering mode, the `operation` / `writeOperation` dropdowns in "Devices & Tags" also show per-operation hints (function code, read/write direction, data type, required address parameters).
+- Disabled by default, preserving full engineering editability and existing regression behavior.
+
+## Linux deployment (acquisition program)
+
+Linux uses CMake (C++11, pthread only, optional OpenSSL) and installs a single `UniProtoGate` binary plus `configs/` and `webui/dist/`:
+
+```bash
+cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release \
+      -DMYPROT_BUILD_TESTS=OFF -DMYPROT_WITH_TLS=OFF
+cmake --build build-linux -j$(nproc)
+cmake --install build-linux --prefix /opt/uniprotogate
+```
+
+Run (use an **ASCII-only config path**, see limitations):
+
+```bash
+cd /opt/uniprotogate
+UNIPROTOGATE_VARIABLES_ONLY=1 ./bin/UniProtoGate --config configs --port 8080
+```
+
+Open `http://<host-ip>:8080` for the "Acquisition Tags" page. For remote management access, set `webApi.bindAddress` to `0.0.0.0` in `configs/tags.json`, enable `requireAuth=true` and set `UNIPROTOGATE_API_TOKEN`.
 
 ---
 
-## Supported Protocols
+## Known limitations
 
-| Protocol | Transport | Framing | Config file |
-|------|--------|--------|----------|
-| Modbus TCP | TCP | LengthField (2B big-endian) | `configs/protocols/modbus-tcp.json` |
-| S7 (Siemens) | TCP | COTP handshake + LengthField | `configs/protocols/s7-1200.json` |
-| Omron FINS/TCP | TCP | LengthField (4B big-endian @0) | `configs/protocols/omron-fins-tcp.json` |
-| Mitsubishi MC 3E | TCP | LengthField (2B little-endian @7) | `configs/protocols/mitsubishi-mc-3e.json` |
-| Beckhoff ADS/AMS | TCP | LengthField (4B little-endian @2) | `configs/protocols/twincat-ads.json` |
-| SEER (AGV, JSON payload) | TCP | LengthField (4B) + JSON data | `configs/protocols/seer.json` (tutorial: [docs/en/protocols/seer.md](docs/en/protocols/seer.md)) |
-
-Adding a protocol = dropping a JSON file into `configs/protocols/` and referencing it from `tags.json` — a restart makes it live, no code changes. Little-endian fields use the `{Name:XnLE}` placeholder directly (LSB first, no hand-written byte-swap formulas; E2E Test 22 verifies FINS/MC 3E/ADS byte-for-byte).
+1. **Use an ASCII-only config path.** The current build fails to enumerate `protocols/` under non-ASCII paths (for example a `%TEMP%` containing a localized user name) and exits with code 2. `scripts/smoke.ps1` therefore stages its temporary config under the repository `build/` directory.
+2. **Protocols cannot be added.** Use the full MyProt edition for new protocols or protocol authoring tools.
+3. **No northbound, southbound or simulator.** The related management APIs and UI panels are not part of the product.
+4. **CMake is not verified on this machine.** Only MSBuild (v140) was exercised locally; CMake targets were renamed in sync and still need a real Linux/CI build.
 
 ---
 
-## Tech Stack
+## Relationship to upstream
 
-- **Language**: C++11 (hard-constrained to VS2015/v140 — see ADR-0010)
-- **Networking**: asio (VS2015-compatible copy bundled in third_party)
-- **JSON**: nlohmann/json (header-only)
-- **Infrastructure**: in-house `Expected<T,E>` / `Optional<T>` / `ByteView` replacing C++17 facilities
+UniProtoGate forks from MyProt commit `2ba7f9b` as an independent repository:
 
----
+- **Library layer** (Core / Engine / Transport / Gateway / Polling / Service / WebApi) tracks upstream as closely as possible;
+- **Product layer** (App / webui / scripts / docs) is allowed to diverge, with differences recorded in ADRs;
+- Sync workflow, drift checks and conflict handling live in [UPSTREAM.md](UPSTREAM.md).
 
-## Trademarks
-
-MODBUS® (Schneider Electric), SIEMENS / S7 (Siemens AG), OMRON (Omron Corporation), Mitsubishi / MELSEC (Mitsubishi Electric Corporation), TwinCAT / ADS (Beckhoff Automation), and SEER are trademarks of their respective owners. This project is not affiliated with, endorsed by, or certified by any of these vendors; the names are used solely to describe interoperability with their published or de-facto-standard communication protocols. Provenance notes for each protocol's byte conventions live in the `_provenance` field of the corresponding config file.
-
----
-
-## License
-
-MIT
+Decision record: [docs/adr/0026-lite-edition-scope.md](docs/adr/0026-lite-edition-scope.md).

@@ -8,9 +8,8 @@ import enLocale from 'element-plus/es/locale/lang/en'
 import LoginGate from './components/LoginGate.vue'
 // 面板按需加载: 首屏只带总览, 其余页面各自成 chunk (配置工作台含两个 2000 行级组件)
 const ScopeManager = defineAsyncComponent(() => import('./components/ScopeManager.vue'))
-const SimPanel = defineAsyncComponent(() => import('./components/SimPanel.vue'))
+const VariablesPanel = defineAsyncComponent(() => import('./components/VariablesPanel.vue'))
 const LivePanel = defineAsyncComponent(() => import('./components/LivePanel.vue'))
-const MqttTestPanel = defineAsyncComponent(() => import('./components/MqttTestPanel.vue'))
 import OverviewPanel from './components/OverviewPanel.vue'
 import HelpDrawer from './components/HelpDrawer.vue'
 import { listConfigs, setToken, reloadConfig, setAuthLostHandler, health } from './api'
@@ -22,31 +21,31 @@ import {
 import { advanced, toggleAdvanced } from './composables/useAdvancedMode'
 import { helpOpen } from './composables/useHelp'
 
-const VIEW_KEY = 'mp.ui.view'
+const VIEW_KEY = 'upg.ui.view'
 
-const NAV = [
+// 采集变量维护模式: 用「采集变量」页替换工程态「配置」页
+const NAV = computed(() => [
   {
     group: '总览',
     items: [{ key: 'overview', label: '总览' }]
   },
   {
     group: '运行',
-    items: [
-      { key: 'live', label: '实时监控' },
-      { key: 'sim', label: '仿真控制' },
-      { key: 'mqtt', label: 'MQTT 测试' }
-    ]
+    items: [{ key: 'live', label: '实时监控' }]
   },
-  {
-    group: '配置',
-    items: [{ key: 'config', label: '配置' }]
-  }
-]
+  variablesOnly.value
+    ? { group: '维护', items: [{ key: 'variables', label: '采集变量' }] }
+    : { group: '配置', items: [{ key: 'config', label: '配置' }] }
+])
 
 const checking = ref(true)
 const authed = ref(false)
 // 管理面是否启用 token 认证 — 来自 /health, 未启用时无需登录页与「退出」
 const authRequired = ref(true)
+// 精简版: /health 告知协议定义只读 — 配置页只展示协议 JSON, 不提供写入入口
+const protocolsReadOnly = ref(false)
+// 采集变量维护模式 (/health variablesOnly): 现场使用者只维护采集变量, 隐藏工程态配置与高级模式
+const variablesOnly = ref(false)
 const activeView = ref('overview')
 // 配置工作台的子页: protocols = 协议, tags = 设备与标签 (右侧切换, 不再占顶层导航)
 const configScope = ref('protocols')
@@ -68,7 +67,7 @@ const navFade = ref({ left: false, right: false })
 // ── 手机端折叠导航 ──
 // 手机顶栏只留汉堡 + 当前页名, 全部导航与全局动作收进抽屉
 const navOpen = ref(false)
-const navItems = computed(() => NAV.reduce((acc, g) => acc.concat(g.items), []))
+const navItems = computed(() => NAV.value.reduce((acc, g) => acc.concat(g.items), []))
 const currentNavLabel = computed(() => {
   const it = navItems.value.find(i => i.key === activeView.value)
   return it ? it.label : ''
@@ -152,6 +151,10 @@ async function probeAuthRequired() {
   try {
     const info = await health()
     authRequired.value = info.authRequired !== false
+    protocolsReadOnly.value = info.protocolsReadOnly === true
+    variablesOnly.value = info.variablesOnly === true
+    // 变量维护模式下配置页已被替换, 默认落到采集变量页 (保留实时监控)
+    if (variablesOnly.value && activeView.value !== 'live') activeView.value = 'variables'
   } catch (_) { /* 探针不可用 */ }
 }
 
@@ -227,6 +230,14 @@ function showBanner(kind, msg) {
 }
 
 function go(view, intent) {
+  // 采集变量维护模式: 所有工程态配置入口统一收口到采集变量页
+  if (variablesOnly.value) {
+    activeView.value = 'variables'
+    navIntent.value = null
+    navOpen.value = false
+    localStorage.setItem(VIEW_KEY, 'variables')
+    return
+  }
   // 兼容旧入口 (protocols / tags): 统一落到配置页, 并把子页切过去
   let target = view
   let nextScope = configScope.value
@@ -298,8 +309,8 @@ async function onConfigChanged() {
         </button>
 
         <div class="brand">
-          <span class="brand-mark">MP</span>
-          <span class="brand-name">MyProt</span>
+          <span class="brand-mark">UPG</span>
+          <span class="brand-name">UniProtoGate</span>
           <span class="brand-sub">{{ t('管理控制台') }}</span>
         </div>
 
@@ -328,6 +339,7 @@ async function onConfigChanged() {
 
         <div class="tb-actions">
           <button
+            v-if="!variablesOnly"
             class="tb-btn adv" :class="{ on: advanced }"
             :title="advanced ? t('当前为高级模式, 点击切回简单视图') : t('当前为简单视图, 点击显示 JSON 与原始文本')"
             @click="toggleAdvanced"
@@ -355,6 +367,7 @@ async function onConfigChanged() {
         </div>
         <div class="drawer-actions">
           <button
+            v-if="!variablesOnly"
             class="tb-btn adv" :class="{ on: advanced }"
             :title="advanced ? t('当前为高级模式, 点击切回简单视图') : t('当前为简单视图, 点击显示 JSON 与原始文本')"
             @click="toggleAdvanced"
@@ -376,10 +389,11 @@ async function onConfigChanged() {
           @navigate="go"
         />
         <LivePanel v-else-if="activeView === 'live'" @navigate="go" />
-        <SimPanel v-else-if="activeView === 'sim'" @navigate="go" />
-        <MqttTestPanel v-else-if="activeView === 'mqtt'" />
+        <VariablesPanel
+          v-else-if="activeView === 'variables'" @changed="onConfigChanged" />
         <ScopeManager
           v-else :key="configScope" :scope="configScope" :intent="navIntent"
+          :protocols-read-only="protocolsReadOnly"
           @changed="onConfigChanged"
           @dirty="configDirty = $event"
           @scope-change="go('config', { scope: $event })"

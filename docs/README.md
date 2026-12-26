@@ -1,20 +1,30 @@
-# MyProtV2 — 项目文档
+# UniProtoGate — 项目文档（含上游完整版参考）
+
+> **精简版说明**：本目录的 `architecture/`、`modules/`、`adr/0001`–`0025`、`Config_Schema.md` 及 `en/` 镜像保留上游完整版的设计文档作为**库层参考**，未逐篇改写以保持与上游同步；其中 Northbound / Southbound / 仿真运行时与对应管理 API 均不在 UniProtoGate 产品中。
+> 精简范围与只读契约见 [ADR-0026](adr/0026-lite-edition-scope.md)，现场采集变量分权见 [ADR-0027](adr/0027-variables-only-mode.md)；面向用户的现状说明以 [README.zh.md](../README.zh.md) 与 [docs/webui.md](./webui.md) 为准。
 
 [简体中文](README.md) | [English](en/README.md)
 
 ## 文档维护原则
 
-主文档（`architecture/`、`modules/`、`protocols/`、`Config_Schema.md`、`adr/`）只描述**当前 v1.0 实态**——即"系统现在是什么样"，不记录"曾经是什么样 / 哪一版改了什么"。
+上游参考文档（`architecture/`、`modules/`、`protocols/`、`Config_Schema.md`、`adr/0001`–`0025`）描述**上游完整版 v1.0 实态**，与上游同步时不逐篇改写；精简版自有的产品现状以 [README.zh.md](../README.zh.md)、[webui.md](./webui.md) 及 [ADR-0026](./adr/0026-lite-edition-scope.md) / [ADR-0027](./adr/0027-variables-only-mode.md) 为准。
 
-**尚未实装**的扩展项统一登记在 [ROADMAP.md](./ROADMAP.md)；主文档遇到未实装字段会指向该文件。
+上游尚未实装的扩展项统一登记在 [ROADMAP.md](./ROADMAP.md)；参考文档遇到未实装字段会指向该文件。
 
 ## 文档导航
+
+### 产品文档（精简版实态）
+
+| 文档 | 内容 |
+|------|------|
+| [README.zh.md](../README.zh.md) | 产品定位、保留/移除、快速开始、采集变量维护模式、Linux 部署、已知限制 |
+| [webui.md](./webui.md) | WebUI 使用指南（导航、采集变量维护模式、点位/操作名提示、批量与复制、实时监控、可视化组件、API 客户端） |
 
 ### 路线图
 
 | 文档 | 内容 |
 |------|------|
-| [ROADMAP.md](./ROADMAP.md) | 扩展候选（含优先级、状态、依赖与位置） |
+| [ROADMAP.md](./ROADMAP.md) | 扩展候选（含优先级、状态、依赖与位置；上游完整版参考） |
 
 ### 协议教学（`protocols/`）
 
@@ -93,8 +103,10 @@
 | [ADR-0023 南向 HTTP 拉取](./adr/0023-southbound-http-pull.md) | 网关作 HTTP 客户端定时拉取设备 REST API：`device.pull` + 标签 `source=pull` 三值来源；`HttpPuller` 复用 `IInboundTransport` 帧回调与 `TagValueSink` 唯一写入口；自实现最小 HTTP 客户端（仅 `http://`、Content-Length / chunked / EOF，无 TLS/gzip）；失败 → `Bad`（同一故障段不叠加）、HTTP 成功但无命中标签的静默 → `Uncertain`；提供 6 条 `myprot_pull_*` 指标，纯 pull 设备失败→`Degraded`、恢复→`Connected` |
 | [ADR-0024 南向 TLS 实装](./adr/0024-southbound-tls.md) | `TlsChannel` 从 stub 落为实装（TLS 1.2+、CA/主机名/SNI、mTLS、终止于一次连接预算）；`transport.tls` 与 `pull.http.tls` 同一 POCO；HTTPS 拉取复用 `HttpExchange`，keep-alive 复用判定含 TLS；OpenSSL 缺失时编译为 `NotImplemented` 桩 |
 | [ADR-0025 双构建系统](./adr/0025-dual-build-systems.md) | Windows 交付仍为 `MyProt.sln`（v140），Linux 交付/CI 为顶层 CMake；按平台分工、各自唯一；两套构建共享同一源码树，目标集合、文件清单与可选依赖语义必须保持一致；取代 ADR-0013 §2.1 |
+| [ADR-0026 精简版范围与协议只读](./adr/0026-lite-edition-scope.md) | 独立仓库分叉、目标图收窄版本差异、内置协议只读三层闭环、仿真库仅 E2E 使用 |
+| [ADR-0027 采集变量维护模式](./adr/0027-variables-only-mode.md) | `UNIPROTOGATE_VARIABLES_ONLY` 运行时开关、`/api/variables` 专用写口、点位类型预设与操作名提示，实现现场/工程分权 |
 
-> 📖 ADR 英文镜像：[`en/adr/`](./en/adr/)（ADR-0001 … ADR-0025 全量翻译；中文文档仍为唯一事实来源）。
+> 📖 ADR 英文镜像：[`en/adr/`](./en/adr/)（ADR-0001 … ADR-0025 全量翻译；中文文档仍为唯一事实来源）。ADR-0026 / 0027 为精简版自有决策，仅提供中文版。
 
 > ⚠️ 若 `modules/` 中的 POCO/示例与 [配置 Schema 定稿](./Config_Schema.md) 冲突时，以 Schema 定稿为准。
 

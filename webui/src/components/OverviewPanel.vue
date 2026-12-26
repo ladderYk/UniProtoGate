@@ -104,7 +104,7 @@ async function exportBundle() {
     const tagName = tagNames[0] || 'tags'
     const bundle = {
       bundleVersion: 1,
-      app: 'MyProt',
+      app: 'UniProtoGate',
       exportedAt: new Date().toISOString(),
       tags: { name: tagName, content: await getConfig('tags', tagName) },
       protocols
@@ -113,7 +113,7 @@ async function exportBundle() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `myprot-bundle-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = `uniprotogate-bundle-${new Date().toISOString().slice(0, 10)}.json`
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -235,9 +235,9 @@ const checklist = computed(() => {
       hint: !valuesReady.value
         ? t('正在读取采集值…')
         : (hasGood ? t('当前 {n} 个标签采集正常', { n: goodCount.value })
-          : (hasTag ? t('已配置但无正常值 — 检查设备连接, 或启动仿真') : t('配置标签后引擎轮询即产生数据'))),
-      action: hasTag ? t('去看实时监控') : t('去启动仿真'),
-      view: hasTag ? 'live' : 'sim', intent: null
+          : (hasTag ? t('已配置但无正常值 — 检查设备连接与地址配置') : t('配置标签后引擎轮询即产生数据'))),
+      action: hasTag ? t('去看实时监控') : t('去添加标签'),
+      view: hasTag ? 'live' : 'tags', intent: hasTag ? null : { add: 'tag' }
     }
   ]
 })
@@ -283,13 +283,7 @@ const stats = computed(() => [
   },
   {
     key: 'proto', label: t('协议'), value: String(runtimeState.protocols.length),
-    hint: t('协议配置数'), tone: 'info', view: 'protocols'
-  },
-  {
-    key: 'sim', label: t('仿真器'),
-    value: valuesReady.value ? String(runtimeState.simulators.length) : '—',
-    hint: valuesReady.value ? t('运行中的仿真端口数') : t('正在读取运行状态…'),
-    tone: runtimeState.simulators.length ? 'info' : 'off', view: 'sim'
+    hint: t('内置协议数'), tone: 'info', view: 'protocols'
   }
 ])
 

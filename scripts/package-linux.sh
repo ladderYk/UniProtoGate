@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建 Linux Release 发布包: bin/MyProt.App + configs/ + webui/dist/
+# 构建 Linux Release 发布包: bin/UniProtoGate + configs/ + webui/dist/
 #
 # 用法:
 #   ./scripts/package-linux.sh

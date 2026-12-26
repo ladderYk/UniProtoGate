@@ -1,6 +1,15 @@
-# MyProtV2 — Documentation (English)
+# UniProtoGate — Documentation (English)
 
 [简体中文索引](../README.md) | **English**
+
+> **Lite edition note.** This `docs/en/` tree (and `architecture/`, `modules/`,
+> `adr/0001`–`0025`, `Config_Schema.md`) mirrors the upstream full-edition
+> MyProt design docs as a **library-layer reference**, kept for upstream sync;
+> Northbound / Southbound / simulation runtime and their management APIs are not
+> part of UniProtoGate. For the lite scope and read-only contract see
+> [ADR-0026](../adr/0026-lite-edition-scope.md) (zh), and for field variables-only
+> mode see [ADR-0027](../adr/0027-variables-only-mode.md) (zh). The user-facing
+> current-state docs are [README.md](../../README.md) and [webui.md](../webui.md) (zh).
 
 > **Translation status.** This `docs/en/` tree mirrors the authoritative Chinese
 > docs under [`docs/`](../README.md). All architecture chapters, all 12 module

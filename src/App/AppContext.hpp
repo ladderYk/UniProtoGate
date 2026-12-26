@@ -7,29 +7,22 @@
 #define MYPROT_APP_APPCONTEXT_HPP
 
 #include <functional>
-#include <map>
-#include <memory>
 #include <string>
 #include <vector>
-#include "MyProt/Core/Optional.hpp"   // Core::Optional<T> (C++11 compatible, replaces std::optional, rolled back 2026-08-29)
+#include "MyProt/Core/Optional.hpp"   // Core::Optional<T> (C++11 compatible, replaces std::optional)
 
 #include <asio.hpp>
 
 #include "MyProt/Core/Config.hpp"
+#include "MyProt/Core/Expected.hpp"
 #include "MyProt/Core/RuntimeSnapshot.hpp"
 #include "MyProt/Gateway/ProtocolGateway.hpp"
 #include "MyProt/Polling/PollingEngine.hpp"
 #include "MyProt/Polling/LatestValueStore.hpp"
 #include "MyProt/Service/ConfigStore.hpp"
-#include "MyProt/Simulation/SimulationServer.hpp"
 
 namespace MyProt {
-namespace Northbound { class MqttPublisher; }   // 北向发布 (可空, E2E 精简装配)
-namespace Southbound { class SouthboundManager; }  // 南向入站 (可空, E2E 精简装配)
 namespace App {
-
-/// Device ID -> simulation-server handle (lookup table for the sim extension routes)
-typedef std::map<std::string, Simulation::SimulationServer*> SimServerMap;
 
 /// Callback to apply one config generation to the polling engine - ApplyRuntimeSync calls it after
 /// re-assembly completes. Production binds it to PollingEngine::ApplySnapshot (device-level diff:
@@ -39,6 +32,13 @@ typedef std::function<void(const std::vector<Core::TagDefinition>&,
                            const Core::Optional<Core::ResilienceConfig>&)>
     EngineStarter;
 
+/// Optional simulation lifecycle hook - E2E fixture only; the Lite product leaves it empty.
+/// ApplyRuntimeSync calls it after the new snapshot is built and before it is published:
+/// the implementation stops the previous simulator generation and starts the new one.
+/// Returning an error aborts the reload and leaves the old generation untouched.
+typedef std::function<Core::VoidExpected(const Core::RuntimeSnapshotPtr&)>
+    SimLifecycle;
+
 /// HTTP request value type (input to extension-route handlers; path includes the query string)
 struct HttpRequest {
     std::string method;
@@ -47,7 +47,7 @@ struct HttpRequest {
 };
 
 /// Runtime-state aggregate - shared by production RunProduction and the E2E test isomorphic assembly.
-/// Aggregate initialization order: io, gateway, engine, startEngine, snapshot, latest, sims, simOwners, store, mqtt, southbound
+/// Aggregate initialization order: io, gateway, engine, startEngine, snapshot, latest, store, applySim
 struct AppContext {
     asio::io_context* io;              // write-path post / engine re-assembly dispatch
     Gateway::ProtocolGateway* gateway;
@@ -55,11 +55,8 @@ struct AppContext {
     EngineStarter startEngine;         // called by ApplyRuntimeSync after re-assembly (ApplySnapshot semantics)
     Core::RuntimeSnapshotHolder* snapshot;  // current config generation (protocols/devices/tags/server)
     Polling::LatestValueStore* latest;
-    SimServerMap* sims;
-    std::vector<std::unique_ptr<Simulation::SimulationServer> >* simOwners;
-    Service::ConfigStore* store;                    // management-plane read/write service
-    Northbound::MqttPublisher* mqtt;                // northbound MQTT publisher (nullptr = disabled)
-    Southbound::SouthboundManager* southbound;      // southbound ingest adapters (nullptr = disabled)
+    Service::ConfigStore* store;       // management-plane read/write service
+    SimLifecycle applySim;             // optional test fixture; empty in production
 };
 
 }} // namespace MyProt::App

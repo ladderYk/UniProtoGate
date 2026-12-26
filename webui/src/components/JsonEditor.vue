@@ -5,7 +5,9 @@ import { t } from '../i18n'
 import { parseConfigJson } from '../jsonText'
 
 const props = defineProps({
-  modelValue: { type: String, default: '' }
+  modelValue: { type: String, default: '' },
+  // 只读查看 (精简版内置协议): 禁止编辑, 仍保留语法校验状态
+  readonly: { type: Boolean, default: false }
 })
 const emit = defineEmits(['update:modelValue'])
 
@@ -30,12 +32,14 @@ const validity = computed(() => {
   <div class="editor">
     <textarea
       class="area"
+      :class="{ readonly }"
       spellcheck="false"
+      :readonly="readonly"
       :value="modelValue"
       @input="onInput"
     ></textarea>
     <div class="status" :class="validity.ok ? 'valid' : 'invalid'" role="status" aria-live="polite">
-      {{ validity.msg }}
+      {{ readonly ? t('只读 — 内置协议不可修改') + ' · ' : '' }}{{ validity.msg }}
     </div>
   </div>
 </template>
@@ -70,6 +74,7 @@ const validity = computed(() => {
   tab-size: 2;
 }
 .area::selection { background: rgba(37, 99, 235, .45); }
+.area.readonly { caret-color: transparent; color: #cbd5e1; }
 .status {
   padding: 6px 14px;
   font-size: var(--mp-fs-xs);

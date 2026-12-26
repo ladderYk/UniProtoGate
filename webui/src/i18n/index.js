@@ -4,7 +4,7 @@
 import { ref, computed } from 'vue'
 import { EN } from './en'
 
-const LANG_KEY = 'mp.ui.lang'
+const LANG_KEY = 'upg.ui.lang'
 const LANGS = ['zh', 'en']
 
 function initialLang() {

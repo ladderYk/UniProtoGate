@@ -3,7 +3,7 @@
 // 选择持久化在 localStorage, 所有面板共享同一个响应式开关。
 import { ref, watch } from 'vue'
 
-const KEY = 'mp.ui.advanced'
+const KEY = 'upg.ui.advanced'
 
 function initial() {
   try { return localStorage.getItem(KEY) === '1' } catch (_) { return false }

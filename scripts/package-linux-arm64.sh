@@ -9,7 +9,7 @@
 #
 # 产物:
 #   dist-aarch64/
-#   build-linux-aarch64-package/package/MyProt-<version>-Linux-aarch64.tar.gz
+#   build-linux-aarch64-package/package/UniProtoGate-<version>-Linux-aarch64.tar.gz
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1,12 +1,12 @@
 {
-  "name": "myprot-webui",
+  "name": "uniprotogate-webui",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "vitest run"
+    "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
     "element-plus": "^2.14.5",

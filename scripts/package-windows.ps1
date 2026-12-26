@@ -3,10 +3,10 @@
 # Steps:
 #   1. Read the version from src/Core/include/MyProt/Core/Version.hpp (single
 #      source of truth; never duplicate it here).
-#   2. Build MyProt.sln (Release x64 by default) through scripts\build.bat.
+#   2. Build UniProtoGate.sln (Release x64 by default) through scripts\build.bat.
 #   3. Run the regression gate (scripts\ci.ps1, unit suites + E2E).
 #   4. Stage bin\ + configs\ + webui\dist\ + README/LICENSE into
-#      dist\MyProt-<version>-Windows-<platform>\.
+#      dist\UniProtoGate-<version>-Windows-<platform>\.
 #   5. Smoke-test the staged exe (--version) and write a .zip + .sha256.
 #
 # This script never commits, tags or pushes. Versioning a release stays a
@@ -66,7 +66,7 @@ if ($suffix -ne "" -and $suffix -notmatch '^-[0-9A-Za-z.]+$') {
 
 $numericVersion = "$major.$minor.$patch"
 $version = "$numericVersion$suffix"
-$stageName = "MyProt-$version-Windows-$Platform"
+$stageName = "UniProtoGate-$version-Windows-$Platform"
 
 Write-Head "PACKAGE $stageName"
 
@@ -79,7 +79,7 @@ if (-not $SkipBuild) {
 }
 
 $binDir = Join-Path $root ("build\{0}\{1}\bin" -f $Config, $Platform)
-$appExe = Join-Path $binDir "MyProt.App.exe"
+$appExe = Join-Path $binDir "UniProtoGate.exe"
 if (-not (Test-Path $appExe)) {
     throw "application binary not found: $appExe (run without -SkipBuild first)"
 }
@@ -140,6 +140,7 @@ if (-not $SkipWebUI) {
 }
 
 Copy-Item -Path (Join-Path $root "README.md") -Destination $stageDir
+Copy-Item -Path (Join-Path $root "README.zh.md") -Destination $stageDir
 Copy-Item -Path (Join-Path $root "LICENSE") -Destination $stageDir
 
 # v140 Release links the CRT dynamically (/MD): target machines need the
@@ -151,7 +152,7 @@ if ($crtLocal.Count -lt 2) {
 }
 
 # ---- 5. smoke test + archive ---------------------------------------------
-$stagedExe = Join-Path $stageDir "bin\MyProt.App.exe"
+$stagedExe = Join-Path $stageDir "bin\UniProtoGate.exe"
 $versionLines = & $stagedExe --version
 if ($LASTEXITCODE -ne 0) { throw "staged exe failed to start (exit=$LASTEXITCODE)" }
 $versionLines | ForEach-Object { Write-Host ("  " + $_) }

@@ -1,6 +1,6 @@
 @echo off
 REM ============================================================
-REM MyProt V2 - Build Script
+REM UniProtoGate - Build Script
 REM Usage: scripts\build.bat [Debug|Release] [Win32|x64]
 REM Default: Debug Win32
 REM ============================================================
@@ -14,10 +14,10 @@ if "%CONFIG%"=="" set CONFIG=Debug
 if "%PLATFORM%"=="" set PLATFORM=Win32
 
 set ROOT=%~dp0..
-set SLN=%ROOT%\MyProt.sln
+set SLN=%ROOT%\UniProtoGate.sln
 
 echo ============================================================
-echo  MyProt V2 - Build
+echo  UniProtoGate - Build
 echo  Configuration: %CONFIG%
 echo  Platform:      %PLATFORM%
 echo  Solution:      %SLN%

@@ -1,13 +1,13 @@
 <script setup>
 // 配置工作台 v3 — 顶部 tabs (protocols) / 单页直出 (tags) + 工具栏 (表单/JSON 切换、备份回滚)
-// scope=protocols: 可新建/删除; scope=tags: 固定单文件 tags.json (不提供删除)
+// scope=protocols: 完整版可新建/删除; 精简版 (protocolsReadOnly) 只展示 JSON
+// scope=tags: 固定单文件 tags.json (不提供删除)
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import PageHeader from './PageHeader.vue'
 import JsonEditor from './JsonEditor.vue'
 import ProtocolForm from './ProtocolForm.vue'
 import TagsForm from './TagsForm.vue'
-import TrialPreviewPanel from './TrialPreviewPanel.vue'
 import {
   listConfigs, getConfig, saveConfig, deleteConfig,
   listBackups, getBackupContent, restoreBackup, validateConfig
@@ -25,11 +25,14 @@ const props = defineProps({
   scope: { type: String, required: true },
   // 跨页跳转意图 (总览页「开始使用」/快捷动作):
   //   { create:true } 新建协议 | { add:'device'|'tag' } | { device:'PLC-001' } | { focus:issue }
-  intent: { type: Object, default: null }
+  intent: { type: Object, default: null },
+  // 精简版: 内置协议只读 — 隐藏新建/删除/保存/回滚, 协议仅以 JSON 形式查看
+  protocolsReadOnly: { type: Boolean, default: false }
 })
 const emit = defineEmits(['changed', 'dirty', 'scope-change'])   // changed: 保存/删除/回滚后刷新全局统计; dirty: 顶栏切页守卫
 
 const isProtocols = props.scope === 'protocols'
+const locked = computed(() => isProtocols && props.protocolsReadOnly)
 
 const items = ref([])
 const selected = ref('')
@@ -48,7 +51,6 @@ const messageKind = ref('ok')
 const newName = ref('')
 const newTemplate = ref('modbus')   // 新建起点: 内置模板 'modbus'|'s7'|'seer'|'blank'，或 'copy:<协议名>' 复制现有协议
 const itemKw = ref('')              // 协议列表搜索关键字
-const showPreview = ref(false)      // 试渲染抽屉 (仅 protocols; 用当前编辑器内容渲染一帧)
 // 删除协议前查设备引用: tags.json 的 devices[].protocol 指向它
 const deleteDialog = ref(false)
 const deleteTarget = ref('')
@@ -82,7 +84,9 @@ const filteredItems = computed(() => {
 
 const formComponent = computed(() => (isProtocols ? ProtocolForm : TagsForm))
 const pageDesc = computed(() => (isProtocols
-  ? t('每个协议定义传输、成帧、变量与操作; 保存后自动热重载')
+  ? (locked.value
+    ? t('内置协议由发布包提供, 本版本只读; 设备与标签仍可在「设备与标签」中编辑')
+    : t('每个协议定义传输、成帧、变量与操作; 保存后自动热重载'))
   : t('设备绑定协议与连接地址, 标签定义采集点位与写能力')))
 
 function flash(kind, msg) {
@@ -125,7 +129,8 @@ async function open(name) {
     jsonTouched.value = false
     setBaseline(text)
     dirty.value = false
-    backups.value = await listBackups(props.scope, name)
+    activeTab.value = locked.value ? 'json' : 'form'
+    if (!locked.value) backups.value = await listBackups(props.scope, name)
   } catch (e) {
     flash('err', e.message)
   }
@@ -212,14 +217,13 @@ function showJson() { activeTab.value = 'json' }
 /// 「更多」菜单: 低频动作收进下拉, 工具栏只留 保存 与 模式切换
 function onMore(cmd) {
   if (cmd === 'selfcheck') onSelfCheck()
-  else if (cmd === 'preview') showPreview.value = true
   else if (cmd === 'delete') onDelete()
   else if (cmd.indexOf('restore:') === 0) openRestorePreview(cmd.slice(8))
 }
 
 // 切回简单视图时收起 JSON 页 (语法错误期间仍保留, 否则无法修复)
 watch(advanced, v => {
-  if (!v && activeTab.value === 'json' && !parseError.value) showForm()
+  if (!v && !locked.value && activeTab.value === 'json' && !parseError.value) showForm()
 })
 
 async function onSave() {
@@ -547,6 +551,7 @@ watch(() => props.scope, () => {
     <PageHeader :title="t('配置')" :desc="pageDesc">
       <template #meta>
         <span v-if="isProtocols">{{ t('共 {n} 个协议', { n: items.length }) }}</span>
+        <span v-if="locked" class="ro-chip">{{ t('只读') }}</span>
         <span v-else>{{ t('设备与标签统一维护在同一个文件') }}</span>
       </template>
       <template #actions>
@@ -586,11 +591,11 @@ watch(() => props.scope, () => {
           >
             <span class="cfg-item-name" :title="it">{{ it }}</span>
             <span v-if="dirty && it === selected" class="dirty-dot" :title="t('未保存')"></span>
-            <button class="cfg-del" :title="t('删除该协议')" @click.stop="onDelete(it)">×</button>
+            <button v-if="!locked" class="cfg-del" :title="t('删除该协议')" @click.stop="onDelete(it)">×</button>
           </li>
         </ul>
         <div v-if="!filteredItems.length" class="cfg-empty">{{ t('无匹配协议') }}</div>
-        <div class="create-area stacked">
+        <div v-if="!locked" class="create-area stacked">
           <select v-model="newTemplate" :title="t('新建模板')">
             <optgroup :label="t('内置模板')">
               <option value="modbus">{{ t('Modbus TCP 模板') }}</option>
@@ -617,7 +622,7 @@ watch(() => props.scope, () => {
           <span v-if="dirty" class="dirty-mark">{{ t('未保存') }}</span>
           <span class="spacer"></span>
           <!-- 简单视图只留表单; JSON 与诊断类动作收进「更多」 -->
-          <div v-if="advanced || parseError" class="segmented">
+          <div v-if="!locked && (advanced || parseError)" class="segmented">
             <button :class="{ active: activeTab === 'form' }" :disabled="!!parseError" @click="showForm">{{ t('表单') }}</button>
             <button :class="{ active: activeTab === 'json' }" @click="showJson">JSON</button>
           </div>
@@ -626,16 +631,17 @@ watch(() => props.scope, () => {
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="selfcheck" :disabled="!selected">{{ t('自检') }}</el-dropdown-item>
-                <el-dropdown-item v-if="isProtocols" command="preview" :disabled="!!parseError">{{ t('试渲染') }}</el-dropdown-item>
-                <el-dropdown-item v-for="tag in backups" :key="tag" :command="'restore:' + tag" divided>
-                  {{ t('回滚到 {tag}', { tag }) }}
-                </el-dropdown-item>
-                <el-dropdown-item v-if="!backups.length" disabled>{{ t('暂无历史备份') }}</el-dropdown-item>
-                <el-dropdown-item v-if="isProtocols" command="delete" divided>{{ t('删除该协议') }}</el-dropdown-item>
+                <template v-if="!locked">
+                  <el-dropdown-item v-for="tag in backups" :key="tag" :command="'restore:' + tag" divided>
+                    {{ t('回滚到 {tag}', { tag }) }}
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="!backups.length" disabled>{{ t('暂无历史备份') }}</el-dropdown-item>
+                  <el-dropdown-item v-if="isProtocols" command="delete" divided>{{ t('删除该协议') }}</el-dropdown-item>
+                </template>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <button class="btn primary small" :disabled="!dirty" @click="onSave">{{ t('保存') }}</button>
+          <button v-if="!locked" class="btn primary small" :disabled="!dirty" @click="onSave">{{ t('保存') }}</button>
         </div>
 
         <!-- 方案 2: 结构化校验问题清单 — 可折叠横幅, 默认只显示计数 -->
@@ -668,13 +674,17 @@ watch(() => props.scope, () => {
             />
           </div>
           <template v-if="activeTab === 'json'">
-            <JsonEditor v-model="rawText" @update:model-value="onRawChange" />
-            <p class="json-hint">{{ t('支持 // 与 /* */ 注释；切换到表单模式保存后注释会被丢弃') }}</p>
+            <JsonEditor v-model="rawText" :readonly="locked" @update:model-value="onRawChange" />
+            <p class="json-hint">
+              {{ locked
+                ? t('内置协议只读 — 设备与标签仍可在「设备与标签」中增删改')
+                : t('支持 // 与 /* */ 注释；切换到表单模式保存后注释会被丢弃') }}
+            </p>
           </template>
         </div>
       </template>
       <div v-else class="placeholder">
-        {{ isProtocols ? t('从左侧选择一个协议, 或左下角新建') : t('加载中…') }}
+        {{ isProtocols ? t(locked ? '从左侧选择一个协议查看' : '从左侧选择一个协议, 或左下角新建') : t('加载中…') }}
       </div>
       </div><!-- /cfg-main -->
     </div>
@@ -745,16 +755,19 @@ watch(() => props.scope, () => {
       </template>
     </el-dialog>
 
-    <TrialPreviewPanel
-      v-if="isProtocols"
-      v-model="showPreview"
-      :protocol-name="selected"
-      :protocol-text="rawText"
-    />
   </div>
 </template>
 
 <style scoped>
+.ro-chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: var(--mp-fs-xs);
+  color: var(--mp-muted);
+  background: var(--mp-surface-3);
+  border: 1px solid var(--mp-border);
+}
 .workbench {
   display: flex;
   flex-direction: column;

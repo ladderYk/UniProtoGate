@@ -1,25 +1,23 @@
 <script setup>
 // 设备与标签表单 — devices/tags/resilience/webApi 结构化编辑;
 // 标签的 operation 候选项按其所属设备的协议自动联动
-import { reactive, ref, onMounted, watch, nextTick, computed } from 'vue'
+import { reactive, ref, onMounted, watch, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ElForm, ElFormItem, ElInput, ElInputNumber, ElSelect, ElOption,
   ElSwitch, ElCard, ElButton, ElAlert, ElTabs, ElTabPane,
   ElCollapse, ElCollapseItem
 } from 'element-plus'
-import VarTracePanel from './VarTracePanel.vue'
 import FieldHelp from './FieldHelp.vue'
-import SouthboundEditor from './SouthboundEditor.vue'
 import { listConfigs, getConfig, getSchema } from '../api'
 import { t } from '../i18n'
 import { parseConfigJson } from '../jsonText'
 import { clone, hasOwn } from '../utils/object'
-import { applyTagSource, tagSourceGap } from '../utils/tagSource'
 import {
   typeSizeOf, typeAddrStep, uniqueNameAmong, expandNameTpl,
   nextAddrAfter, parsePasteRows
 } from '../utils/tagBatch'
+import { operationHint } from '../utils/operationHelp'
 
 const props = defineProps({
   modelValue: { type: Object, required: true }
@@ -55,28 +53,10 @@ const devIdDraft = ref('')
 const tagNameDraft = ref('')
 watch(() => curDev.value && curDev.value.id, id => { devIdDraft.value = id || '' }, { immediate: true })
 watch(() => curTag.value && curTag.value.name, n => { tagNameDraft.value = n || '' }, { immediate: true })
-// push/pull 标签没有寄存器地址/模板变量; 「地址与变量」页签隐藏后回到定义页
-watch(() => curTag.value && curTag.value.source, s => {
-  if (s && s !== 'poll' && tagTab.value === 'vars') tagTab.value = 'def'
-})
 
 /// 某设备下的标签数 (树上角标)
 function tagCountOf(devId) {
   return (local.tags || []).filter(t => t.deviceId === devId).length
-}
-/// 某设备下 source=pull 的标签名 — 试拉取面板据此提示映射覆盖率
-function pullTagNamesOf(devId) {
-  return (local.tags || [])
-    .filter(t => t.deviceId === devId && t.source === 'pull')
-    .map(t => t.name)
-}
-/// source=push/pull 但设备未配 ingest/pull → 保存时规则13 会报错, 提前提示
-function sourceWarn(tag) {
-  const dev = (local.devices || []).find(d => d.id === tag.deviceId)
-  const gap = tagSourceGap(tag, dev)
-  if (gap === 'ingest') return t('该设备未配置 ingest, 保存会校验失败 (规则13)')
-  if (gap === 'pull') return t('该设备未配置 pull, 保存会校验失败 (规则13)')
-  return ''
 }
 /// 设备 ID → 下标 (标签视图里点上下文条返回设备用)
 function devIndexById(id) {
@@ -379,14 +359,6 @@ function setWriteOperation(tag, v) {
   emitDoc()
 }
 
-// v1.32 增: 标签数据来源 — poll(默认)/push/pull 三选一 (Config.hpp TagDefinition::source)
-//   push/pull 由南向适配器直接写快照: 不经操作模板、不参与轮询, 且不得是只写标签
-function setTagSource(tag, v) {
-  applyTagSource(tag, v, opCandidates(tag)[0] || '')
-  syncRows(tag)
-  emitDoc()
-}
-
 // 标签方向: read = 参与轮询 (写能力由 writeOperation / writeBytesOperation 声明);
 //           write = 只写标签 (operation 即写操作模板, 不参与轮询)。
 // 注: 链路是否等待应答由操作上的 expectResponse 决定, 与方向相互独立。
@@ -527,6 +499,20 @@ function opHintsList(tag) {
     })
   }
   return out
+}
+
+// 当前操作名 (或写操作名) 的用途说明 — 选中下拉后立即显示
+function opHintText(protocol, opName) {
+  const raw = operationHint(protocol, opName)
+  return raw ? t(raw) : ''
+}
+function curOpHint(tag) {
+  const dev = local.devices.find(d => d.id === tag.deviceId)
+  return dev ? opHintText(dev.protocol, tag.operation) : ''
+}
+function curWriteOpHint(tag) {
+  const dev = local.devices.find(d => d.id === tag.deviceId)
+  return dev ? opHintText(dev.protocol, tag.writeOperation) : ''
 }
 
 // ── 标签增删 ──
@@ -1061,45 +1047,6 @@ function trimTagText(tag, key, v) {
 // v1.1 增: 折叠状态持久化 (sessionStorage, 标签页关闭后失效)
 watch(activeBlocks, v => sessionStorage.setItem('tagsform.collapse', JSON.stringify(v)), { deep: true })
 
-// v1.8 增: 处理 VarTracePanel 的 edit-source 事件，滚动到对应的编辑区域
-function onEditSource({ varName, layerKey }) {
-  // 根据层级决定滚动到哪个编辑区
-  // protoInputs/opInputs 是只读的（在协议配置里编辑），这里只处理 tagVars 和 tagWriteVars
-  if (layerKey === 'tagVars') {
-    // 滚动到"请求变量"区域，并高亮对应行
-    nextTick(() => {
-      const rows = document.querySelectorAll('.kv-editor .kv-row')
-      rows.forEach((row) => {
-        const input = row.querySelector('.kv-key-input input')
-        if (input && input.value === varName) {
-          row.scrollIntoView({ behavior: 'smooth', block: 'center' })
-          row.style.boxShadow = '0 0 0 2px #16a34a'
-          setTimeout(() => row.style.boxShadow = '', 2000)
-        }
-      })
-    })
-  } else if (layerKey === 'tagWriteVars') {
-    // 滚动到"写变量"区域
-    nextTick(() => {
-      const writeSection = document.querySelector('.kv-write-editor')
-      if (writeSection) {
-        const rows = writeSection.querySelectorAll('.kv-row')
-        rows.forEach((row) => {
-          const input = row.querySelector('.kv-key-input input')
-          if (input && input.value === varName) {
-            row.scrollIntoView({ behavior: 'smooth', block: 'center' })
-            row.style.boxShadow = '0 0 0 2px #16a34a'
-            setTimeout(() => row.style.boxShadow = '', 2000)
-          }
-        })
-      }
-    })
-  }
-  // protoInputs/opInputs: 提示用户去协议配置编辑
-  else if (layerKey === 'protoInputs' || layerKey === 'opInputs') {
-    ElMessage.info(t('{layer}变量需在「协议配置」页面修改', { layer: layerKey === 'protoInputs' ? t('协议级') : t('操作级') }))
-  }
-}
 </script>
 
 <template>
@@ -1260,15 +1207,6 @@ function onEditSource({ varName, layerKey }) {
           </el-form>
         </el-card>
 
-        <!-- v1.32: 南向接入 (ingest / pull) — 设备级配置, 对应 tags.json 的 device.ingest / device.pull -->
-        <el-card shadow="never" class="blk">
-          <div class="blk-title">{{ t('南向接入') }}</div>
-          <SouthboundEditor
-            :device="curDev"
-            :declared-tags="pullTagNamesOf(curDev.id)"
-            @change="emitDoc"
-          />
-        </el-card>
       </div>
 
       <!-- 标签视图 -->
@@ -1312,21 +1250,6 @@ function onEditSource({ varName, layerKey }) {
                   <el-option v-for="d in local.devices" :key="d.id" :label="d.id" :value="d.id" />
                 </el-select>
               </el-form-item>
-              <el-form-item>
-                <template #label>{{ t('数据来源') }}</template>
-                <el-select
-                  :model-value="curTag.source || 'poll'" style="width: 200px"
-                  @change="v => setTagSource(curTag, v)"
-                >
-                  <el-option :label="t('轮询 (poll)')" value="poll" />
-                  <el-option :label="t('设备推送 (push)')" value="push" />
-                  <el-option :label="t('网关拉取 (pull)')" value="pull" />
-                </el-select>
-                <div class="field-hint">
-                  {{ t('push/pull 标签由南向适配器写入, 不经操作模板、不参与轮询') }}
-                </div>
-                <div v-if="sourceWarn(curTag)" class="field-hint warn">{{ sourceWarn(curTag) }}</div>
-              </el-form-item>
               <el-form-item v-if="(curTag.source || 'poll') === 'poll'">
                 <template #label>{{ t('方向') }}<FieldHelp section="tag" field="direction" /></template>
                 <el-select
@@ -1347,8 +1270,19 @@ function onEditSource({ varName, layerKey }) {
                   :placeholder="t('选择或输入操作名')" style="width: 200px"
                   @change="v => { curTag.operation = v; emitDoc() }"
                 >
-                  <el-option v-for="o in tagOpCandidates(curTag)" :key="o" :label="o" :value="o" />
+                  <el-option v-for="o in tagOpCandidates(curTag)" :key="o" :label="o" :value="o">
+                    <div class="op-option">
+                      <span class="op-option-name">{{ o }}</span>
+                      <span v-if="opHintText((local.devices.find(d => d.id === curTag.deviceId) || {}).protocol, o)"
+                            class="op-option-hint">
+                        {{ opHintText((local.devices.find(d => d.id === curTag.deviceId) || {}).protocol, o) }}
+                      </span>
+                    </div>
+                  </el-option>
                 </el-select>
+                <div v-if="curOpHint(curTag)" class="field-hint op-hint">
+                  {{ curOpHint(curTag) }}
+                </div>
                 <div v-if="!tagOpCandidates(curTag).length" class="field-hint">
                   {{ t('该设备所属协议无可选操作 — 请确认设备已关联协议, 且协议里已定义 operations') }}
                 </div>
@@ -1367,6 +1301,9 @@ function onEditSource({ varName, layerKey }) {
                 >
                   <el-option v-for="o in writeOpCandidates(curTag)" :key="o" :label="o" :value="o" />
                 </el-select>
+                <div v-if="curWriteOpHint(curTag)" class="field-hint op-hint">
+                  {{ curWriteOpHint(curTag) }}
+                </div>
                 <div class="field-hint">
                   {{ t('非空 = 又读又写标签, 写请求用该操作模板, 写后按本标签读操作回校') }}
                 </div>
@@ -1488,17 +1425,6 @@ function onEditSource({ varName, layerKey }) {
                     </div>
                   </el-collapse-item>
                 </el-collapse>
-              </el-form-item>
-
-              <!-- v1.8 增: 变量来源追踪面板 — 可视化 4 层覆盖链，展示最终生效值与来源 -->
-              <el-form-item class="span2">
-                <VarTracePanel
-                  :tag="curTag"
-                  :devices="local.devices"
-                  :protocol-doc="protoDocs[local.devices.find(d => d.id === curTag.deviceId)?.protocol]"
-                  :hints-by-op="hintsByOp"
-                  @edit-source="onEditSource"
-                />
               </el-form-item>
 
               <el-form-item :label="t('请求变量 (高级)')" class="span2">
@@ -2081,6 +2007,25 @@ function onEditSource({ varName, layerKey }) {
   margin-top: 2px;
 }
 .field-hint.warn { color: var(--mp-warn-ink); }
+/* 操作名用途说明: 带浅色底, 与普通字段提示区分 */
+.field-hint.op-hint {
+  padding: 5px 9px;
+  margin-top: 5px;
+  border-radius: var(--mp-radius-sm);
+  background: var(--mp-info-soft);
+  color: var(--mp-info-ink);
+  white-space: normal;
+}
+/* 操作名下拉选项: 名称 + 灰色用途说明 */
+.op-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px 0;
+  line-height: 1.35;
+}
+.op-option-name { font-family: var(--mp-font-mono); font-size: var(--mp-fs-sm); }
+.op-option-hint { font-size: var(--mp-fs-xs); color: var(--mp-muted); white-space: normal; }
 /* 设备卡片里的说明另起一行, 窄屏时不与开关挤在一行 */
 .dev-pane .field-hint { flex-basis: 100%; }
 

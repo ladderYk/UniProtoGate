@@ -88,7 +88,7 @@ const fbRef = ref(null)   // FrameBuilder 实例 (chips 点击插入占位符)
 
 // 全局变量呈现方式: cards = 卡片网格 (字段随来源/策略变化, 默认) / table = 紧凑四列表格
 // 选择记在本地, 刷新/切换协议后保持用户习惯
-const VAR_LAYOUT_KEY = 'mp.protocol.varLayout'
+const VAR_LAYOUT_KEY = 'upg.protocol.varLayout'
 const varLayout = ref(readVarLayout())
 function readVarLayout() {
   try { return localStorage.getItem(VAR_LAYOUT_KEY) === 'table' ? 'table' : 'cards' } catch (_) { return 'cards' }

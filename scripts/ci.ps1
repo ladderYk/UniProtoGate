@@ -2,9 +2,10 @@
 #
 # What it does:
 #   1. Build Release x64 via scripts\build.bat (reuses the same MSBuild discovery)
-#   2. Run every executable test (6 unit test exes + MyProt.E2E)
-#   3. Run WebUI unit tests (Vitest) and the headless smoke test
-#   4. Print a summary table and exit with the number of failed steps
+#   2. Run every executable test (4 unit test exes + MyProt.E2E)
+#   3. Run WebUI unit tests (Vitest) and the production Vite build
+#   4. Start the gateway and assert the lite-edition protocol read-only contract
+#   5. Print a summary table and exit with the number of failed steps
 #
 # Exit codes:  0 = all green, non-zero = failed step count (CI-friendly contract).
 #
@@ -123,9 +124,7 @@ $unitTests = @(
     "MyProt.Core.Tests",
     "MyProt.Engine.Tests",
     "MyProt.Transport.Tests",
-    "MyProt.Service.Tests",
-    "MyProt.Northbound.Tests",
-    "MyProt.Southbound.Tests"
+    "MyProt.Service.Tests"
 )
 foreach ($t in $unitTests) {
     Invoke-Exe -Name $t -Path (Join-Path $binDir ("tests\{0}.exe" -f $t)) -TimeoutSec $UnitTimeoutSec
@@ -133,7 +132,7 @@ foreach ($t in $unitTests) {
 
 Invoke-Exe -Name "MyProt.E2E" -Path (Join-Path $binDir "MyProt.E2E.exe") -TimeoutSec $E2ETimeoutSec
 
-# ── 3. WebUI (Vitest unit tests + headless Edge CDP smoke) ──
+# ── 3. WebUI (Vitest unit tests + production build) ──
 if (-not $SkipWebUI) {
     Write-Head "WEBUI UNIT"
     $webuiDir = Join-Path $root "webui"
@@ -153,26 +152,44 @@ if (-not $SkipWebUI) {
         Fail   = $(if ($okUnit) { 0 } else { 1 })
     })
 
-    Write-Head "WEBUI SMOKE"
-    $smoke = Join-Path $PSScriptRoot "webui-smoke.ps1"
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $smoke
-    $smokeExit = $LASTEXITCODE
-    $sw.Stop()
-    $ok = ($smokeExit -eq 0)
-    Write-Host ("{0} WebUI.Smoke  ({1}s, exit={2})" -f ($(if ($ok) { "  O K " } else { " FAIL " })), [int]$sw.Elapsed.TotalSeconds, $smokeExit) `
-        -ForegroundColor $(if ($ok) { "Green" } else { "Red" })
+    Write-Head "WEBUI BUILD"
+    $swBuild = [System.Diagnostics.Stopwatch]::StartNew()
+    Push-Location $webuiDir
+    & cmd /c "npm run build"
+    $buildExit = $LASTEXITCODE
+    Pop-Location
+    $swBuild.Stop()
+    $okBuild = ($buildExit -eq 0)
+    Write-Host ("{0} WebUI.Build  ({1}s, exit={2})" -f ($(if ($okBuild) { "  O K " } else { " FAIL " })), [int]$swBuild.Elapsed.TotalSeconds, $buildExit) `
+        -ForegroundColor $(if ($okBuild) { "Green" } else { "Red" })
     [void]$results.Add([pscustomobject]@{
-        Name   = "WebUI.Smoke"
-        Result = $(if ($ok) { "PASS" } else { "FAIL" })
-        Secs   = [int]$sw.Elapsed.TotalSeconds
-        Fail   = $(if ($ok) { 0 } else { 1 })
+        Name   = "WebUI.Build"
+        Result = $(if ($okBuild) { "PASS" } else { "FAIL" })
+        Secs   = [int]$swBuild.Elapsed.TotalSeconds
+        Fail   = $(if ($okBuild) { 0 } else { 1 })
     })
 } else {
-    Write-Head "WEBUI SMOKE SKIPPED (-SkipWebUI)"
+    Write-Head "WEBUI SKIPPED (-SkipWebUI)"
 }
 
-# ── 4. summary ──
+# ── 4. lite-edition API smoke (protocol read-only contract) ──
+Write-Head "API SMOKE"
+$smoke = Join-Path $PSScriptRoot "smoke.ps1"
+$swSmoke = [System.Diagnostics.Stopwatch]::StartNew()
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $smoke -Config $Config -Platform $Platform
+$smokeExit = $LASTEXITCODE
+$swSmoke.Stop()
+$okSmoke = ($smokeExit -eq 0)
+Write-Host ("{0} API.Smoke  ({1}s, exit={2})" -f ($(if ($okSmoke) { "  O K " } else { " FAIL " })), [int]$swSmoke.Elapsed.TotalSeconds, $smokeExit) `
+    -ForegroundColor $(if ($okSmoke) { "Green" } else { "Red" })
+[void]$results.Add([pscustomobject]@{
+    Name   = "API.Smoke"
+    Result = $(if ($okSmoke) { "PASS" } else { "FAIL" })
+    Secs   = [int]$swSmoke.Elapsed.TotalSeconds
+    Fail   = $(if ($okSmoke) { 0 } else { 1 })
+})
+
+# ── 5. summary ──
 Write-Head "SUMMARY"
 $failed = 0
 foreach ($r in $results) {

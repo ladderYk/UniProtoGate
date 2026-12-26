@@ -61,6 +61,17 @@ public:
     /// WebApi must not link Transport, so the flag is passed down instead of probing TLS here.
     void SetTlsBuilt(bool built) { _tlsBuilt = built; }
 
+    /// 协议只读开关（精简版）: 开启后 PUT/DELETE /api/config/protocols/* 与备份回滚
+    /// 一律返回 403; devices/tags 仍可读写, 内置协议只可查看。
+    void SetProtocolsReadOnly(bool ro) { _protocolsReadOnly = ro; }
+
+    /// 采集变量维护模式（现场运维分权）: 开启后整份 tags.json 的写入/删除/备份回滚
+    /// (PUT/DELETE /api/config/tags/tags 及 .../backups/*/restore) 一律返回 403,
+    /// 防止现场使用者改动 devices/resilience/webApi 等工程态字段;
+    /// 采集变量只能通过 App 层注入的 /api/variables 专用接口维护 (只替换 tags 数组)。
+    /// 所有 GET 查询、/api/config/reload 与 /api/data/* 不受影响。
+    void SetVariablesOnlyMode(bool on) { _variablesOnly = on; }
+
     /// Register the SSE streaming route (must be called before Start; when unregistered the streaming branch is not enabled)
     /// GET <pathPrefix>[?query] pushes the first frame immediately after connecting, then a snapshot every intervalMs;
     /// frame format "data: {json}\n\n" (text/event-stream), cleaned up on client disconnect/Stop
@@ -94,6 +105,12 @@ public:
 private:
     /// HTTP response (RouteResult 别名 — 路由表与服务器共用同一值类型)
     typedef RouteResult Response;
+
+    /// 协议只读拒绝响应（403，精简版内置协议不可写）
+    static Response ProtocolReadOnlyResponse();
+
+    /// 采集变量维护模式拒绝响应（403，工程态字段不可写）
+    static Response VariablesOnlyResponse();
 
     /// 注册内置管理面路由（构造函数调用；扩展域仍由 SetExtHandler 兜底）
     void RegisterRoutes();
@@ -156,6 +173,8 @@ private:
 
     Core::WebApiConfig _config;
     bool _tlsBuilt;                 // build capability reported by /health (set by App)
+    bool _protocolsReadOnly;        // 协议只读（精简版: 内置协议不可增删改）
+    bool _variablesOnly;            // 采集变量维护模式（工程态字段只读, 仅 /api/variables 可写 tags 数组）
     Service::ConfigStore& _store;
     std::string _token;             // from MYPROT_API_TOKEN; must not be empty when requireAuth
     AuthMiddleware _auth;

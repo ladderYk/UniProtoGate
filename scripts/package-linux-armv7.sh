@@ -10,7 +10,7 @@
 #
 # 产物:
 #   dist-armv7/
-#   build-linux-armv7-package/package/MyProt-<version>-Linux-armv7l.tar.gz
+#   build-linux-armv7-package/package/UniProtoGate-<version>-Linux-armv7l.tar.gz
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

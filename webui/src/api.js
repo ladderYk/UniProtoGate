@@ -1,7 +1,7 @@
 // API 客户端 — 统一携带 Bearer token (localStorage), 错误统一为 ApiError
 import { t } from './i18n'
 
-const TOKEN_KEY = 'myprot_token'
+const TOKEN_KEY = 'uniprotogate_token'
 
 export function getToken() { return localStorage.getItem(TOKEN_KEY) || '' }
 export function setToken(t) {
@@ -130,6 +130,16 @@ export async function saveConfig(scope, name, rawText) {
   return request('PUT', `/api/config/${scope}/${encodeURIComponent(name)}`, rawText)
 }
 
+// ── 采集变量维护 (/api/variables, 方案 B 前后端分权) ──
+// GET  -> { devices:[...], tags:[...] } (只读工程态设备 + 当前采集变量)
+// PUT  -> body {"tags":[...]}; 仅替换 tags.json 的 tags 数组, 保留 devices/resilience/webApi
+export async function getVariables() {
+  return JSON.parse(await request('GET', '/api/variables'))
+}
+export async function saveVariables(tags) {
+  return JSON.parse(await request('PUT', '/api/variables', JSON.stringify({ tags })))
+}
+
 // ── 只读校验 (/api/validate): 不落盘 / 不重载, 返回结构化问题清单 ──
 //   payload 省略 → 校验磁盘现值 (GET); 传入 → 校验候选内容 (POST)
 //   返回 {ok, scope, name, errorCount, warningCount,
@@ -142,42 +152,6 @@ export async function validateConfig(scope, name, payload) {
   }
   return JSON.parse(await request('POST', `/api/validate?${q}`, payload))
 }
-// ── 试渲染预览 (/api/preview): 协议 + 操作 + 变量 → 请求字节 ──
-//   只读: 不落盘 / 不重载 / 不连设备; body.protocol 可传未保存的候选内容 (含注释)
-//   返回 {ok, protocol, operation, frameLength, hex, ascii, errors, warnings,
-//         operations, variables:[{name,source,value}], lengthField|null}
-export async function previewConfig(scope, name, body) {
-  const q = new URLSearchParams({ scope })
-  if (name) q.set('name', name)
-  return JSON.parse(await request('POST', `/api/preview?${q}`, JSON.stringify(body || {})))
-}
-
-// ── 响应解析预览 (/api/preview/response): 响应字节 → 解析值 ──
-//   只读: 走网关同一 ResponseParser; body.protocol 可传未保存的候选内容 (含注释)
-//   body.converters 可传标签级换算链 [{kind:'scale',k,b}], 响应回传 valueBeforeConversion
-//   返回 {ok, operation, condition:{checked,expr,ok}, byteOrder, dataStartIndex,
-//         frameLength, rawLength, rawHex, value:{type,text,numeric}|null,
-//         converters:[{k,b}], valueBeforeConversion:{type,text,numeric}|null,
-//         quality, errors[], warnings[], operations}
-export async function previewResponse(scope, name, body) {
-  const q = new URLSearchParams({ scope })
-  if (name) q.set('name', name)
-  return JSON.parse(await request('POST', `/api/preview/response?${q}`, JSON.stringify(body || {})))
-}
-
-// ── 试拉取预览 (/api/preview/pull): 一次性真实 HTTP 请求 ──
-//   只读: 不落盘 / 不重载 / 不干扰正在运行的 pull 绑定 (后端另建连接)
-//   body: { url, method, headers, body, timeoutMs, tagField, valueField, tsField,
-//           arrayOfItems, declaredTags } — 未保存的候选值也可直接试
-//   返回 {ok, status, elapsedMs, bytes, error, bodyPreview,
-//         mapped:[{tag,value,ts}], unmapped[], extra[], mappingError}
-export async function previewPull(body) {
-  const b = body || {}
-  const pullMs = Math.max(1000, Number(b.timeoutMs) || 3000)
-  // 前端预算必须盖住后端多次超时预算 (建链 + 读写), 否则本地先 abort 会掩盖真实失败原因
-  return JSON.parse(await request('POST', '/api/preview/pull', JSON.stringify(b), pullMs + 5000))
-}
-
 export async function deleteConfig(scope, name) {
   return request('DELETE', `/api/config/${scope}/${encodeURIComponent(name)}`)
 }
@@ -214,21 +188,6 @@ export async function getSchema() {
   return _schemaPromise
 }
 
-// ── 仿真数据面 (/api/sim/*): 运行时手动读写仿真器寄存器 ──
-export async function simStatus() {
-  return JSON.parse(await request('GET', '/api/sim/status'))
-}
-export async function readSimRegisters(proto, start, count) {
-  const q = new URLSearchParams({ start: String(start), count: String(count) })
-  if (proto) q.set('proto', proto)
-  return JSON.parse(await request('GET', `/api/sim/registers?${q}`))
-}
-export async function writeSimRegisters(start, values, proto) {
-  const body = { start, values }
-  if (proto) body.protocol = proto
-  return request('POST', '/api/sim/registers', JSON.stringify(body))
-}
-
 // ── 实时数据面 (/api/data/*): 采集最新值快照 ──
 export async function latestValues(device) {
   const q = device ? `?device=${encodeURIComponent(device)}` : ''
@@ -249,24 +208,4 @@ export function dataStreamUrl(device) {
   if (token) params.set('token', token)
   const qs = params.toString()
   return `/api/data/stream${qs ? '?' + qs : ''}`
-}
-
-// ── MQTT 观测会话 (/api/mqtt/probe): 后端代连 broker, 浏览器不再直连 1883/WebSocket ──
-// body: { host, port, topic, qos, clientId?, username?, password?, keepAliveSec? }
-export async function createMqttProbe(body) {
-  return JSON.parse(await request('POST', '/api/mqtt/probe', JSON.stringify(body)))
-}
-export async function stopMqttProbe(sid) {
-  return request('DELETE', `/api/mqtt/probe/${encodeURIComponent(sid)}`)
-}
-export async function publishMqttProbe(sid, body) {
-  return request('POST', `/api/mqtt/probe/${encodeURIComponent(sid)}/publish`, JSON.stringify(body))
-}
-
-// MQTT 事件流 — 与 dataStreamUrl 同构, 同样用 ?token= 兜底
-export function mqttProbeStreamUrl(sid) {
-  const params = new URLSearchParams({ sid })
-  const token = getToken()
-  if (token) params.set('token', token)
-  return `/api/mqtt/stream?${params.toString()}`
 }

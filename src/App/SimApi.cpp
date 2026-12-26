@@ -22,6 +22,8 @@
 
 #include <asio.hpp>
 
+#include "SimApi.hpp"
+
 #include "MyProt/Core/Config.hpp"
 #include "MyProt/Core/ServerConfig.hpp"  // LoadedConfig.server
 #include "MyProt/Core/ByteView.hpp"
